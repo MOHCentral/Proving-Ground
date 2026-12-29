@@ -5,6 +5,7 @@ import {
   GAMETYPE_OPTIONS,
   LAUNCH_MODE_OPTIONS,
   TARGET_GAME_OPTIONS,
+  type BuildTarget,
   type CachedBuildInfo,
   type CiStatus,
   type LaunchMode,
@@ -16,6 +17,7 @@ import {
 export interface LaunchConfigState {
   targetGame: TargetGame;
   mode: LaunchMode;
+  buildTarget: BuildTarget;
   map: string;
   gametype: number;
   port: string;
@@ -75,6 +77,8 @@ export function LaunchDeck({
 }: LaunchDeckProps) {
   const isSessionForThisPr = session.active && session.pr_number === prNumber;
   const matchingArtifact = ci.matching_artifact;
+  const isServerOnlyBuild = cachedBuild !== null && cachedBuild.binaries.client_bin === null;
+  const needsFullBuildForMode = isServerOnlyBuild && launchConfig.mode !== "server_only";
 
   let statusChipClass = "chip";
   let statusText = "Build not prepared";
@@ -91,11 +95,20 @@ export function LaunchDeck({
     statusText =
       cachedBuild.source === "ci_artifact"
         ? `Ready (CI artifact, ${formatShortSha(headSha)})`
-        : `Ready (Local build, ${formatShortSha(headSha)})`;
+        : cachedBuild.source === "local_cmake_server" || isServerOnlyBuild
+          ? `Ready (Server-only build, ${formatShortSha(headSha)})`
+          : `Ready (Local build, ${formatShortSha(headSha)})`;
   } else if (matchingArtifact) {
     statusChipClass = "chip chip-brass";
     statusText = `CI artifact available (${formatBytesMb(matchingArtifact.size_in_bytes)})`;
   }
+
+  const localBuildLabel =
+    launchConfig.buildTarget === "server_only"
+      ? "Build server only"
+      : isServerOnlyBuild
+        ? "Build server + client"
+        : "Build locally";
 
   return (
     <section className="launch-deck" aria-label="Build and launch controls">
@@ -124,7 +137,7 @@ export function LaunchDeck({
             </button>
           ) : isSessionForThisPr ? (
             <>
-              {session.server_running && (
+              {session.server_running && !isServerOnlyBuild && (
                 <button type="button" className="btn" onClick={onLaunchExtraClient}>
                   Launch 2nd client
                 </button>
@@ -139,7 +152,7 @@ export function LaunchDeck({
                 <button
                   type="button"
                   className="btn btn-primary"
-                  disabled={launching || !assetsValid}
+                  disabled={launching || !assetsValid || needsFullBuildForMode}
                   onClick={onLaunch}
                 >
                   {launching
@@ -174,7 +187,7 @@ export function LaunchDeck({
                 className={`btn ${!cachedBuild && !matchingArtifact ? "btn-primary" : ""}`}
                 onClick={onBuildLocal}
               >
-                Build locally
+                {localBuildLabel}
               </button>
             </>
           )}
@@ -196,6 +209,15 @@ export function LaunchDeck({
               style={{ width: `${Math.max(4, Math.min(100, progress?.percent ?? 15))}%` }}
             />
           </div>
+        </div>
+      )}
+
+      {needsFullBuildForMode && (
+        <div className="notice notice-warn" role="status">
+          <span>
+            Prepared build is server-only. Switch Launch mode to Server only, or uncheck
+            &apos;Build server binaries only&apos; and rebuild.
+          </span>
         </div>
       )}
 
@@ -342,6 +364,23 @@ export function LaunchDeck({
             onChange={(e) => onChangeConfig({ startMinimized: e.target.checked })}
           />
           <span>Start minimized (windowed, no grab, auto-hide)</span>
+        </label>
+        <label className="checkbox-label">
+          <input
+            type="checkbox"
+            checked={launchConfig.buildTarget === "server_only"}
+            onChange={(e) => {
+              const serverOnly = e.target.checked;
+              const patch: Partial<LaunchConfigState> = {
+                buildTarget: serverOnly ? "server_only" : "server_and_client",
+              };
+              if (serverOnly && launchConfig.mode !== "server_only") {
+                patch.mode = "server_only";
+              }
+              onChangeConfig(patch);
+            }}
+          />
+          <span>Build server binaries only (skip client)</span>
         </label>
       </div>
     </section>

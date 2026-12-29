@@ -319,6 +319,16 @@ export function SettingsModal({
               />
               <span>Default: start minimized</span>
             </label>
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                checked={draft.default_server_only_build}
+                onChange={(e) =>
+                  setDraft((prev) => ({ ...prev, default_server_only_build: e.target.checked }))
+                }
+              />
+              <span>Default: build server binaries only</span>
+            </label>
           </div>
 
           <div className="field">

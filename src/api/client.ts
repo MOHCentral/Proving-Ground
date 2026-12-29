@@ -10,6 +10,7 @@ import type {
   AssetsInspection,
   AuthenticatedUser,
   BootstrapPayload,
+  BuildTarget,
   CachedBuildInfo,
   DeviceCodeResponse,
   DevicePollResult,
@@ -121,6 +122,7 @@ export async function preparePrBuild(input: {
   head_sha: string;
   source: "ci_artifact" | "local_cmake";
   artifact_url: string | null;
+  build_target?: BuildTarget;
 }): Promise<CachedBuildInfo> {
   requireTauri();
   return invoke<CachedBuildInfo>("prepare_pr_build", { input });

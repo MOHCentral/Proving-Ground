@@ -19,7 +19,9 @@ use pg_core::config::{
     load_settings, save_settings as persist_settings,
 };
 use pg_core::github::{GitHubClient, PrDetail, PrSummary, SubmittedReport};
-use pg_core::local_build::{LocalBuildRequest, check_cached_build, prepare_local_branch_build};
+use pg_core::local_build::{
+    BuildTarget, LocalBuildRequest, check_cached_build, prepare_local_branch_build,
+};
 use pg_core::review_format::{TestReportMetadata, TestVerdict, format_report_markdown};
 use pg_core::runner::{LaunchMode, LaunchRequest, LogEvent, SessionManager, SessionSnapshot};
 use serde::{Deserialize, Serialize};
@@ -60,6 +62,8 @@ pub struct PrepareBuildInput {
     pub head_sha: String,
     pub source: String,
     pub artifact_url: Option<String>,
+    #[serde(default)]
+    pub build_target: BuildTarget,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -364,6 +368,7 @@ pub async fn prepare_pr_build(
             input.pr_number,
             &input.head_sha,
             &cache_dir,
+            input.build_target,
             cancel_flag,
         )
         .await
@@ -509,6 +514,7 @@ async fn prepare_ci_artifact(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn prepare_local_build(
     app: &AppHandle,
     state: &State<'_, AppState>,
@@ -516,6 +522,7 @@ async fn prepare_local_build(
     pr_number: u64,
     head_sha: &str,
     cache_dir: &std::path::Path,
+    build_target: BuildTarget,
     cancel_flag: Arc<AtomicBool>,
 ) -> Result<CachedBuildInfo, String> {
     let local_repo_override = if settings.local_repo_override.trim().is_empty() {
@@ -532,6 +539,7 @@ async fn prepare_local_build(
         cache_dir: cache_dir.to_path_buf(),
         local_repo_override,
         github_token: state.auth.load_token(),
+        build_target,
     };
 
     let app_log = app.clone();
@@ -564,10 +572,15 @@ async fn prepare_local_build(
     .await
     .map_err(|e| e.to_string())?;
 
+    let source = match build_target {
+        BuildTarget::ServerAndClient => "local_cmake",
+        BuildTarget::ServerOnly => "local_cmake_server",
+    };
+
     Ok(CachedBuildInfo {
         pr_number,
         head_sha: head_sha.to_string(),
-        source: "local_cmake".into(),
+        source: source.to_string(),
         binaries,
     })
 }

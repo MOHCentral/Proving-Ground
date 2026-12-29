@@ -21,7 +21,7 @@ pub struct HostPlatform {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LocatedBinaries {
     pub server_bin: PathBuf,
-    pub client_bin: PathBuf,
+    pub client_bin: Option<PathBuf>,
     pub lib_dir: PathBuf,
     pub root_dir: PathBuf,
 }
@@ -144,6 +144,18 @@ fn strip_macos_quarantine(dest_dir: &Path) {
 /// # Errors
 /// Returns `PgError::Artifact` if either the server or client executable cannot be found.
 pub fn locate_binaries(root_dir: &Path) -> PgResult<LocatedBinaries> {
+    locate_binaries_inner(root_dir, true)
+}
+
+/// Finds `omohaaded` (and `openmohaa` when present) inside a build output tree.
+///
+/// # Errors
+/// Returns `PgError::Artifact` if the dedicated server executable cannot be found.
+pub fn locate_server_binaries(root_dir: &Path) -> PgResult<LocatedBinaries> {
+    locate_binaries_inner(root_dir, false)
+}
+
+fn locate_binaries_inner(root_dir: &Path, require_client: bool) -> PgResult<LocatedBinaries> {
     if !root_dir.is_dir() {
         return Err(PgError::Artifact(format!(
             "Build directory does not exist: {}",
@@ -170,13 +182,14 @@ pub fn locate_binaries(root_dir: &Path) -> PgResult<LocatedBinaries> {
         ))
     })?;
 
-    let client_bin = find_executable(root_dir, client_names).ok_or_else(|| {
-        PgError::Artifact(format!(
+    let client_bin = find_executable(root_dir, client_names);
+    if require_client && client_bin.is_none() {
+        return Err(PgError::Artifact(format!(
             "Could not find client binary ({}) under {}",
             client_names.join("/"),
             root_dir.display()
-        ))
-    })?;
+        )));
+    }
 
     let lib_dir = server_bin
         .parent()
@@ -293,12 +306,13 @@ mod tests {
         extract_artifact_zip(&zip_path, &extract_dir).expect("extract");
         let bins = locate_binaries(&extract_dir).expect("locate");
         assert_eq!(bins.server_bin, extract_dir.join(server_name));
-        assert_eq!(bins.client_bin, extract_dir.join(client_name));
+        let client_bin = bins.client_bin.expect("client bin");
+        assert_eq!(client_bin, extract_dir.join(client_name));
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&bins.client_bin)
+            let mode = fs::metadata(&client_bin)
                 .expect("meta")
                 .permissions()
                 .mode()
@@ -345,6 +359,28 @@ mod tests {
 
         let bins = locate_binaries(dir.path()).expect("locate");
         assert!(bins.server_bin.ends_with(server_name));
-        assert!(bins.client_bin.ends_with(client_name));
+        assert!(bins.client_bin.expect("client bin").ends_with(client_name));
+    }
+
+    #[test]
+    fn locates_server_only_binaries_without_client() {
+        let dir = tempdir().expect("tempdir");
+        let release_dir = dir.path().join("RelWithDebInfo");
+        fs::create_dir_all(&release_dir).expect("mkdir");
+        let server_name = if cfg!(windows) {
+            "omohaaded.exe"
+        } else {
+            "omohaaded"
+        };
+        fs::write(release_dir.join(server_name), b"s").expect("write server");
+
+        let server_bins = locate_server_binaries(dir.path()).expect("locate server only");
+        assert!(server_bins.server_bin.ends_with(server_name));
+        assert!(server_bins.client_bin.is_none());
+
+        assert!(
+            locate_binaries(dir.path()).is_err(),
+            "full locate_binaries must fail without client"
+        );
     }
 }

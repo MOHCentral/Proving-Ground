@@ -82,6 +82,7 @@ const sampleBootstrap: BootstrapPayload = {
     default_gametype: 1,
     default_no_sound: true,
     default_start_minimized: true,
+    default_server_only_build: false,
     extra_server_cvars: "",
     extra_client_cvars: "",
   },
@@ -276,5 +277,69 @@ describe("Proving Ground App click-through", () => {
 
     expect(errorSpy).not.toHaveBeenCalled();
     errorSpy.mockRestore();
+  });
+
+  it("supports building server binaries only and blocks client launch on server-only builds", async () => {
+    const user = userEvent.setup();
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case "get_app_bootstrap":
+          return sampleBootstrap;
+        case "list_prs":
+          return [samplePr];
+        case "get_pr_detail":
+          return [sampleDetail, null];
+        case "prepare_pr_build":
+          return {
+            pr_number: samplePr.number,
+            head_sha: samplePr.head_sha,
+            source: "local_cmake_server",
+            binaries: {
+              server_bin: "/tmp/builds/pr-278-32b1acea-server/omohaaded",
+              client_bin: null,
+              lib_dir: "/tmp/builds/pr-278-32b1acea-server",
+              root_dir: "/tmp/builds/pr-278-32b1acea-server",
+            },
+          };
+        case "get_session_status":
+          return sampleBootstrap.session;
+        default:
+          return null;
+      }
+    });
+
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: /#278/i }));
+    expect(
+      await screen.findByRole("heading", { name: /Harden server voting/i }),
+    ).toBeInTheDocument();
+
+    const modeSelect = screen.getByLabelText(/Launch mode/i);
+    expect(modeSelect).toHaveValue("server_and_client");
+
+    const serverOnlyCheckbox = screen.getByLabelText(/Build server binaries only/i);
+    await user.click(serverOnlyCheckbox);
+    expect(serverOnlyCheckbox).toBeChecked();
+    expect(modeSelect).toHaveValue("server_only");
+
+    await user.click(screen.getByRole("button", { name: /^Build server only$/i }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("prepare_pr_build", {
+        input: {
+          pr_number: 278,
+          head_sha: samplePr.head_sha,
+          source: "local_cmake",
+          artifact_url: null,
+          build_target: "server_only",
+        },
+      });
+    });
+
+    expect(await screen.findByText(/Server-only build/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Start server$/i })).toBeEnabled();
+
+    await user.selectOptions(modeSelect, "server_and_client");
+    expect(screen.getByText(/Prepared build is server-only/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Start server \+ client/i })).toBeDisabled();
   });
 });

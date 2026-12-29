@@ -7,12 +7,22 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
-use crate::artifacts::{LocatedBinaries, locate_binaries};
+use crate::artifacts::{LocatedBinaries, locate_binaries, locate_server_binaries};
 use crate::env_path;
 use crate::error::{PgError, PgResult};
+
+/// Selects which `OpenMoHAA` targets to compile during a local `CMake` build.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildTarget {
+    #[default]
+    ServerAndClient,
+    ServerOnly,
+}
 
 #[derive(Clone, Debug)]
 pub struct LocalBuildRequest {
@@ -23,6 +33,239 @@ pub struct LocalBuildRequest {
     pub cache_dir: PathBuf,
     pub local_repo_override: Option<PathBuf>,
     pub github_token: Option<String>,
+    pub build_target: BuildTarget,
+}
+
+fn short_sha(sha: &str) -> &str {
+    if sha.len() > 8 { &sha[..8] } else { sha }
+}
+
+/// Returns the cache directory used for a local PR build of the given target.
+#[must_use]
+pub fn local_build_dir(
+    cache_dir: &Path,
+    pr_number: u64,
+    head_sha: &str,
+    target: BuildTarget,
+) -> PathBuf {
+    let sha = short_sha(head_sha);
+    let suffix = match target {
+        BuildTarget::ServerAndClient => "",
+        BuildTarget::ServerOnly => "-server",
+    };
+    cache_dir
+        .join("builds")
+        .join(format!("pr-{pr_number}-{sha}{suffix}"))
+}
+
+/// Returns the base `CMake` configure flags for the requested build target.
+#[must_use]
+pub fn cmake_configure_flags(target: BuildTarget) -> Vec<&'static str> {
+    match target {
+        BuildTarget::ServerAndClient => vec![
+            "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
+            "-DBUILD_SERVER=ON",
+            "-DBUILD_CLIENT=ON",
+            "-DBUILD_RENDERER_GL1=ON",
+            "-DBUILD_RENDERER_GL2=OFF",
+            "-DUSE_RENDERER_DLOPEN=OFF",
+            "-DBUILD_TESTING=OFF",
+        ],
+        BuildTarget::ServerOnly => vec![
+            "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
+            "-DBUILD_SERVER=ON",
+            "-DBUILD_CLIENT=OFF",
+            "-DBUILD_RENDERER_GL1=OFF",
+            "-DBUILD_RENDERER_GL2=OFF",
+            "-DUSE_RENDERER_DLOPEN=OFF",
+            "-DBUILD_TESTING=OFF",
+        ],
+    }
+}
+
+/// Returns explicit `CMake` build targets for `target` (empty means build default targets).
+#[must_use]
+pub fn cmake_build_targets(target: BuildTarget) -> &'static [&'static str] {
+    match target {
+        BuildTarget::ServerAndClient => &[],
+        BuildTarget::ServerOnly => &["omohaaded", "game"],
+    }
+}
+
+/// Converts a filesystem path into forward-slash format safe for `CMake` `-D` arguments.
+#[must_use]
+pub fn cmake_path_arg(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// Locates `win_bison.exe` and `win_flex.exe` inside `dir` or one of its immediate subdirectories.
+#[must_use]
+pub fn locate_win_flex_bison_in_dir(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let pair_in = |candidate: &Path| {
+        let bison = candidate.join("win_bison.exe");
+        let flex = candidate.join("win_flex.exe");
+        (bison.is_file() && flex.is_file()).then_some((bison, flex))
+    };
+    if let Some(found) = pair_in(dir) {
+        return Some(found);
+    }
+    let mut subdirs: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    subdirs.sort();
+    subdirs.into_iter().find_map(|sub| pair_in(&sub))
+}
+
+#[cfg(windows)]
+const WINFLEXBISON_URL: &str =
+    "https://github.com/lexxmark/winflexbison/releases/download/v2.5.25/win_flex_bison-2.5.25.zip";
+#[cfg(windows)]
+const WINFLEXBISON_DIR_NAME: &str = "winflexbison-2.5.25";
+
+#[cfg(windows)]
+fn is_bison_v3_plus(path: &Path, path_env: &std::ffi::OsStr) -> bool {
+    use std::os::windows::process::CommandExt;
+
+    let Ok(out) = std::process::Command::new(path)
+        .env("PATH", path_env)
+        .arg("--version")
+        .creation_flags(0x0800_0000)
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    stdout.contains(" 3.") || stdout.contains(" 4.")
+}
+
+#[cfg(windows)]
+fn tool_runs_ok(path: &Path, path_env: &std::ffi::OsStr) -> bool {
+    use std::os::windows::process::CommandExt;
+
+    std::process::Command::new(path)
+        .env("PATH", path_env)
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[cfg(windows)]
+async fn download_win_flex_bison<L>(
+    zip_path: &Path,
+    tools_dir: &Path,
+    cancel: &Arc<AtomicBool>,
+    on_log: &L,
+) -> PgResult<(PathBuf, PathBuf)>
+where
+    L: Fn(&str) + Send + Sync,
+{
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err(PgError::Cancelled);
+    }
+    if let Some(parent) = zip_path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+
+    let client = reqwest::Client::builder()
+        .user_agent("MOHCentral-Proving-Ground/0.1")
+        .build()
+        .map_err(|err| PgError::Build(format!("Failed to initialize HTTP client: {err}")))?;
+    let resp = client
+        .get(WINFLEXBISON_URL)
+        .send()
+        .await
+        .map_err(|err| PgError::Build(format!("Failed to download WinFlexBison: {err}")))?;
+    if !resp.status().is_success() {
+        return Err(PgError::Build(format!(
+            "Failed to download WinFlexBison: HTTP {}",
+            resp.status()
+        )));
+    }
+
+    let mut file = tokio::fs::File::create(zip_path).await?;
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk_res) = stream.next().await {
+        if cancel.load(Ordering::Relaxed) {
+            drop(file);
+            let _ = tokio::fs::remove_file(zip_path).await;
+            return Err(PgError::Cancelled);
+        }
+        let chunk = chunk_res.map_err(|err| {
+            PgError::Build(format!("Failed while downloading WinFlexBison: {err}"))
+        })?;
+        file.write_all(&chunk).await?;
+    }
+    file.flush().await?;
+    drop(file);
+
+    crate::artifacts::extract_artifact_zip(zip_path, tools_dir)?;
+    let _ = tokio::fs::remove_file(zip_path).await;
+
+    let found = locate_win_flex_bison_in_dir(tools_dir).ok_or_else(|| {
+        PgError::Build(format!(
+            "Downloaded WinFlexBison archive did not contain win_bison.exe and win_flex.exe under {}",
+            tools_dir.display()
+        ))
+    })?;
+    on_log("WinFlexBison ready.");
+    Ok(found)
+}
+
+#[cfg(windows)]
+async fn ensure_windows_flex_bison<L, P>(
+    cache_dir: &Path,
+    path_env: &std::ffi::OsStr,
+    cancel: &Arc<AtomicBool>,
+    on_log: &L,
+    on_progress: &P,
+) -> PgResult<(PathBuf, PathBuf)>
+where
+    L: Fn(&str) + Send + Sync,
+    P: Fn(&str, Option<f64>) + Send + Sync,
+{
+    let maybe_bison = env_path::resolve_tool_in_path("bison", path_env)
+        .filter(|p| is_bison_v3_plus(p, path_env))
+        .or_else(|| {
+            env_path::resolve_tool_in_path("win_bison", path_env)
+                .filter(|p| is_bison_v3_plus(p, path_env))
+        });
+    let maybe_flex = env_path::resolve_tool_in_path("flex", path_env)
+        .filter(|p| tool_runs_ok(p, path_env))
+        .or_else(|| {
+            env_path::resolve_tool_in_path("win_flex", path_env)
+                .filter(|p| tool_runs_ok(p, path_env))
+        });
+    if let (Some(bison), Some(flex)) = (maybe_bison, maybe_flex) {
+        return Ok((bison, flex));
+    }
+
+    let tools_dir = cache_dir.join("tools").join(WINFLEXBISON_DIR_NAME);
+    if let Some(cached) = locate_win_flex_bison_in_dir(&tools_dir) {
+        on_log("Using cached WinFlexBison 2.5.25.");
+        return Ok(cached);
+    }
+
+    on_log("Bison/Flex not found on PATH. Downloading WinFlexBison 2.5.25 (~1 MB)...");
+    on_progress("Downloading WinFlexBison 2.5.25...", Some(45.0));
+    let zip_path = cache_dir
+        .join("downloads")
+        .join("win_flex_bison-2.5.25.zip");
+    download_win_flex_bison(&zip_path, &tools_dir, cancel, on_log).await
 }
 
 fn check_tool_exists(tool: &str, hint: &str) -> PgResult<PathBuf> {
@@ -127,23 +370,27 @@ where
         "cmake",
         "Install CMake 3.25+ and make sure it is available in PATH.",
     )?;
+    #[cfg(windows)]
+    let mut path_env = env_path::augmented_path_env();
+    #[cfg(not(windows))]
     let path_env = env_path::augmented_path_env();
 
-    let short_sha = if req.head_sha.len() > 8 {
-        &req.head_sha[..8]
-    } else {
-        &req.head_sha
+    let sha_short = short_sha(&req.head_sha);
+    let build_dir = local_build_dir(
+        &req.cache_dir,
+        req.pr_number,
+        &req.head_sha,
+        req.build_target,
+    );
+    let locate_for_target = |dir: &Path| match req.build_target {
+        BuildTarget::ServerAndClient => locate_binaries(dir),
+        BuildTarget::ServerOnly => locate_server_binaries(dir),
     };
 
-    let build_dir = req
-        .cache_dir
-        .join("builds")
-        .join(format!("pr-{}-{short_sha}", req.pr_number));
-
-    // Reuse previously built binaries for this exact PR commit if present.
-    if let Ok(existing) = locate_binaries(&build_dir) {
+    // Reuse previously built binaries for this exact PR commit and target if present.
+    if let Ok(existing) = locate_for_target(&build_dir) {
         on_log(&format!(
-            "Reusing cached local build for PR #{} ({short_sha}).",
+            "Reusing cached local build for PR #{} ({sha_short}).",
             req.pr_number
         ));
         on_progress("Using cached local build", Some(100.0));
@@ -187,7 +434,7 @@ where
     }
 
     on_progress(
-        &format!("Fetching PR #{} ({short_sha})...", req.pr_number),
+        &format!("Fetching PR #{} ({sha_short})...", req.pr_number),
         Some(25.0),
     );
     let fetch_ref = format!("pull/{}/head", req.pr_number);
@@ -258,6 +505,22 @@ where
         return Err(PgError::Cancelled);
     }
 
+    #[cfg(windows)]
+    let (win_bison, win_flex) = {
+        let (bison, flex) =
+            ensure_windows_flex_bison(&req.cache_dir, &path_env, &cancel, &on_log, &on_progress)
+                .await?;
+        let mut extra_dirs = Vec::new();
+        if let Some(parent) = bison.parent() {
+            extra_dirs.push(parent.to_path_buf());
+        }
+        if let Some(parent) = flex.parent() {
+            extra_dirs.push(parent.to_path_buf());
+        }
+        path_env = env_path::build_augmented_path(Some(&path_env), &extra_dirs);
+        (bison, flex)
+    };
+
     on_progress("Configuring CMake build...", Some(50.0));
     tokio::fs::create_dir_all(&build_dir).await?;
 
@@ -268,15 +531,7 @@ where
         .arg(&checkout_dir)
         .arg("-B")
         .arg(&build_dir)
-        .args([
-            "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
-            "-DBUILD_SERVER=ON",
-            "-DBUILD_CLIENT=ON",
-            "-DBUILD_RENDERER_GL1=ON",
-            "-DBUILD_RENDERER_GL2=OFF",
-            "-DUSE_RENDERER_DLOPEN=OFF",
-            "-DBUILD_TESTING=OFF",
-        ]);
+        .args(cmake_configure_flags(req.build_target));
 
     #[cfg(windows)]
     {
@@ -285,20 +540,14 @@ where
         if let Some(ninja_bin) = find_ninja()
             && has_windows_compiler_in_path(&path_env)
         {
-            configure
-                .args(["-G", "Ninja"])
-                .arg(format!("-DCMAKE_MAKE_PROGRAM={}", ninja_bin.display()));
+            configure.args(["-G", "Ninja"]).arg(format!(
+                "-DCMAKE_MAKE_PROGRAM={}",
+                cmake_path_arg(&ninja_bin)
+            ));
         }
-        if env_path::resolve_tool_in_path("flex", &path_env).is_none()
-            && let Some(win_flex) = env_path::resolve_tool_in_path("win_flex", &path_env)
-        {
-            configure.arg(format!("-DFLEX_EXECUTABLE={}", win_flex.display()));
-        }
-        if env_path::resolve_tool_in_path("bison", &path_env).is_none()
-            && let Some(win_bison) = env_path::resolve_tool_in_path("win_bison", &path_env)
-        {
-            configure.arg(format!("-DBISON_EXECUTABLE={}", win_bison.display()));
-        }
+        configure
+            .arg(format!("-DBISON_EXECUTABLE={}", cmake_path_arg(&win_bison)))
+            .arg(format!("-DFLEX_EXECUTABLE={}", cmake_path_arg(&win_flex)));
     }
 
     #[cfg(not(windows))]
@@ -317,19 +566,21 @@ where
         configure
             .arg("-DBUILD_MACOS_APP=OFF")
             .arg(format!("-DCMAKE_OSX_ARCHITECTURES={native_arch}"));
-        let prefixes = macos_prefix_paths();
-        if !prefixes.is_empty() {
-            configure.arg(format!("-DCMAKE_PREFIX_PATH={}", prefixes.join(";")));
-        }
-        // Prefer Homebrew openal-soft over Apple's deprecated OpenAL.framework (which lacks alext.h).
-        if let Some(openal_prefix) = brew_pkg_prefix("openal-soft") {
-            let include_dir = openal_prefix.join("include/AL");
-            let lib_file = openal_prefix.join("lib/libopenal.dylib");
-            if include_dir.is_dir() {
-                configure.arg(format!("-DOPENAL_INCLUDE_DIR={}", include_dir.display()));
+        if req.build_target == BuildTarget::ServerAndClient {
+            let prefixes = macos_prefix_paths();
+            if !prefixes.is_empty() {
+                configure.arg(format!("-DCMAKE_PREFIX_PATH={}", prefixes.join(";")));
             }
-            if lib_file.is_file() {
-                configure.arg(format!("-DOPENAL_LIBRARY={}", lib_file.display()));
+            // Prefer Homebrew openal-soft over Apple's deprecated OpenAL.framework (which lacks alext.h).
+            if let Some(openal_prefix) = brew_pkg_prefix("openal-soft") {
+                let include_dir = openal_prefix.join("include/AL");
+                let lib_file = openal_prefix.join("lib/libopenal.dylib");
+                if include_dir.is_dir() {
+                    configure.arg(format!("-DOPENAL_INCLUDE_DIR={}", include_dir.display()));
+                }
+                if lib_file.is_file() {
+                    configure.arg(format!("-DOPENAL_LIBRARY={}", lib_file.display()));
+                }
             }
         }
     }
@@ -340,7 +591,11 @@ where
         return Err(PgError::Cancelled);
     }
 
-    on_progress("Compiling server and client...", Some(65.0));
+    let compile_msg = match req.build_target {
+        BuildTarget::ServerAndClient => "Compiling server and client...",
+        BuildTarget::ServerOnly => "Compiling server binaries...",
+    };
+    on_progress(compile_msg, Some(65.0));
     let mut build = Command::new(&cmake_bin);
     build
         .env("PATH", &path_env)
@@ -348,10 +603,15 @@ where
         .arg(&build_dir)
         .args(["--config", "RelWithDebInfo", "--parallel"]);
 
+    let targets = cmake_build_targets(req.build_target);
+    if !targets.is_empty() {
+        build.arg("--target").args(targets);
+    }
+
     run_streaming(&mut build, cancel.clone(), &on_log).await?;
 
     on_progress("Locating built binaries...", Some(95.0));
-    let bins = locate_binaries(&build_dir)?;
+    let bins = locate_for_target(&build_dir)?;
     on_progress("Local build ready", Some(100.0));
     Ok(bins)
 }
@@ -439,25 +699,132 @@ pub fn check_cached_build(
     pr_number: u64,
     head_sha: &str,
 ) -> Option<(String, LocatedBinaries)> {
-    let short_sha = if head_sha.len() > 8 {
-        &head_sha[..8]
-    } else {
-        head_sha
-    };
+    let sha_short = short_sha(head_sha);
 
     let artifact_dir = cache_dir
         .join("artifacts")
-        .join(format!("pr-{pr_number}-{short_sha}"));
+        .join(format!("pr-{pr_number}-{sha_short}"));
     if let Ok(bins) = locate_binaries(&artifact_dir) {
         return Some(("ci_artifact".to_string(), bins));
     }
 
-    let build_dir = cache_dir
-        .join("builds")
-        .join(format!("pr-{pr_number}-{short_sha}"));
+    let build_dir = local_build_dir(cache_dir, pr_number, head_sha, BuildTarget::ServerAndClient);
     if let Ok(bins) = locate_binaries(&build_dir) {
         return Some(("local_cmake".to_string(), bins));
     }
 
+    let server_dir = local_build_dir(cache_dir, pr_number, head_sha, BuildTarget::ServerOnly);
+    if let Ok(bins) = locate_server_binaries(&server_dir) {
+        return Some(("local_cmake_server".to_string(), bins));
+    }
+
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn builds_expected_cmake_flags_per_target() {
+        let full = cmake_configure_flags(BuildTarget::ServerAndClient);
+        assert!(full.contains(&"-DBUILD_SERVER=ON"));
+        assert!(full.contains(&"-DBUILD_CLIENT=ON"));
+        assert!(full.contains(&"-DBUILD_RENDERER_GL1=ON"));
+
+        let server_only = cmake_configure_flags(BuildTarget::ServerOnly);
+        assert!(server_only.contains(&"-DBUILD_SERVER=ON"));
+        assert!(server_only.contains(&"-DBUILD_CLIENT=OFF"));
+        assert!(server_only.contains(&"-DBUILD_RENDERER_GL1=OFF"));
+        assert!(cmake_build_targets(BuildTarget::ServerAndClient).is_empty());
+        assert_eq!(
+            cmake_build_targets(BuildTarget::ServerOnly),
+            ["omohaaded", "game"]
+        );
+    }
+
+    #[test]
+    fn separates_full_and_server_only_build_dirs() {
+        let cache = Path::new("/cache");
+        let full = local_build_dir(cache, 289, "0d3f0ab7f3cfba40", BuildTarget::ServerAndClient);
+        let server = local_build_dir(cache, 289, "0d3f0ab7f3cfba40", BuildTarget::ServerOnly);
+        assert_eq!(full, cache.join("builds").join("pr-289-0d3f0ab7"));
+        assert_eq!(server, cache.join("builds").join("pr-289-0d3f0ab7-server"));
+    }
+
+    #[test]
+    fn normalizes_windows_backslashes_for_cmake_args() {
+        let raw = Path::new(r"C:\Users\Tester\AppData\Local\win_bison.exe");
+        assert_eq!(
+            cmake_path_arg(raw),
+            "C:/Users/Tester/AppData/Local/win_bison.exe"
+        );
+    }
+
+    #[test]
+    fn locates_win_flex_bison_flat_and_nested() {
+        let flat = tempdir().expect("flat tempdir");
+        std::fs::write(flat.path().join("win_bison.exe"), b"b").expect("write bison");
+        std::fs::write(flat.path().join("win_flex.exe"), b"f").expect("write flex");
+        assert_eq!(
+            locate_win_flex_bison_in_dir(flat.path()),
+            Some((
+                flat.path().join("win_bison.exe"),
+                flat.path().join("win_flex.exe"),
+            ))
+        );
+
+        let nested = tempdir().expect("nested tempdir");
+        let inner = nested.path().join("win_flex_bison-2.5.25");
+        std::fs::create_dir_all(&inner).expect("mkdir inner");
+        std::fs::write(inner.join("win_bison.exe"), b"b").expect("write bison");
+        std::fs::write(inner.join("win_flex.exe"), b"f").expect("write flex");
+        assert_eq!(
+            locate_win_flex_bison_in_dir(nested.path()),
+            Some((inner.join("win_bison.exe"), inner.join("win_flex.exe")))
+        );
+
+        let incomplete = tempdir().expect("incomplete tempdir");
+        std::fs::write(incomplete.path().join("win_bison.exe"), b"b").expect("write bison only");
+        assert_eq!(locate_win_flex_bison_in_dir(incomplete.path()), None);
+    }
+
+    #[test]
+    fn check_cached_build_prioritizes_ci_then_full_then_server_only() {
+        let cache = tempdir().expect("cache tempdir");
+        let sha = "0d3f0ab7f3cfba40";
+        let server_name = if cfg!(windows) {
+            "omohaaded.exe"
+        } else {
+            "omohaaded"
+        };
+        let client_name = if cfg!(windows) {
+            "openmohaa.exe"
+        } else {
+            "openmohaa"
+        };
+
+        let server_dir = local_build_dir(cache.path(), 289, sha, BuildTarget::ServerOnly);
+        std::fs::create_dir_all(&server_dir).expect("mkdir server");
+        std::fs::write(server_dir.join(server_name), b"s").expect("write s");
+        let (src, bins) = check_cached_build(cache.path(), 289, sha).expect("server cache");
+        assert_eq!(src, "local_cmake_server");
+        assert!(bins.client_bin.is_none());
+
+        let full_dir = local_build_dir(cache.path(), 289, sha, BuildTarget::ServerAndClient);
+        std::fs::create_dir_all(&full_dir).expect("mkdir full");
+        std::fs::write(full_dir.join(server_name), b"s").expect("write s");
+        std::fs::write(full_dir.join(client_name), b"c").expect("write c");
+        let (src, bins) = check_cached_build(cache.path(), 289, sha).expect("full cache");
+        assert_eq!(src, "local_cmake");
+        assert!(bins.client_bin.is_some());
+
+        let ci_dir = cache.path().join("artifacts").join("pr-289-0d3f0ab7");
+        std::fs::create_dir_all(&ci_dir).expect("mkdir ci");
+        std::fs::write(ci_dir.join(server_name), b"s").expect("write s");
+        std::fs::write(ci_dir.join(client_name), b"c").expect("write c");
+        let (src, _) = check_cached_build(cache.path(), 289, sha).expect("ci cache");
+        assert_eq!(src, "ci_artifact");
+    }
 }

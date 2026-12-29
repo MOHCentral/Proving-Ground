@@ -75,6 +75,7 @@ pub struct AppSettings {
     pub default_gametype: u8,
     pub default_no_sound: bool,
     pub default_start_minimized: bool,
+    pub default_server_only_build: bool,
     pub extra_server_cvars: String,
     pub extra_client_cvars: String,
 }
@@ -96,6 +97,7 @@ impl Default for AppSettings {
             default_gametype: 1,
             default_no_sound: false,
             default_start_minimized: false,
+            default_server_only_build: false,
             extra_server_cvars: String::new(),
             extra_client_cvars: String::new(),
         }

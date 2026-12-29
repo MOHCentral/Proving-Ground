@@ -10,7 +10,7 @@ use pg_core::artifacts::{current_host_platform, locate_binaries};
 use pg_core::auth::import_gh_cli_token;
 use pg_core::config::TargetGame;
 use pg_core::github::GitHubClient;
-use pg_core::local_build::{LocalBuildRequest, prepare_local_branch_build};
+use pg_core::local_build::{BuildTarget, LocalBuildRequest, prepare_local_branch_build};
 use pg_core::runner::{LaunchMode, LaunchRequest, SessionManager};
 use std::sync::atomic::AtomicBool;
 use tempfile::tempdir;
@@ -70,7 +70,14 @@ async fn live_openmohaa_server_and_client_minimized_no_sound() {
 
     let binaries = locate_binaries(&release_dir).expect("locate local OpenMoHAA binaries");
     println!("Server bin: {}", binaries.server_bin.display());
-    println!("Client bin: {}", binaries.client_bin.display());
+    println!(
+        "Client bin: {}",
+        binaries
+            .client_bin
+            .as_ref()
+            .expect("full build should include client bin")
+            .display()
+    );
     println!("Lib dir: {}", binaries.lib_dir.display());
 
     let sandbox = tempdir().expect("sandbox tempdir");
@@ -170,6 +177,7 @@ async fn live_local_build_pr_289_with_stripped_path() {
         cache_dir: cache.path().to_path_buf(),
         local_repo_override: override_opt,
         github_token: None,
+        build_target: BuildTarget::ServerAndClient,
     };
 
     let cancel = Arc::new(AtomicBool::new(false));
@@ -195,11 +203,133 @@ async fn live_local_build_pr_289_with_stripped_path() {
     .expect("local build of PR #289 should succeed under stripped PATH");
 
     println!("Built server: {}", bins.server_bin.display());
-    println!("Built client: {}", bins.client_bin.display());
+    let client_bin = bins.client_bin.expect("full build should produce client");
+    println!("Built client: {}", client_bin.display());
     assert!(bins.server_bin.is_file());
-    assert!(bins.client_bin.is_file());
+    assert!(client_bin.is_file());
 
     // Prune the temporary worktree registration from the local override repo.
+    if local_repo.is_dir() {
+        let _ = std::process::Command::new("/opt/homebrew/bin/git")
+            .current_dir(&local_repo)
+            .args([
+                "worktree",
+                "remove",
+                "--force",
+                &cache.path().join("checkouts/pr-289").to_string_lossy(),
+            ])
+            .status();
+        let _ = std::process::Command::new("/opt/homebrew/bin/git")
+            .current_dir(&local_repo)
+            .args(["worktree", "prune"])
+            .status();
+    }
+}
+
+#[tokio::test]
+#[ignore = "compiles OpenMoHAA PR #289 server-only and verifies headless omohaaded startup"]
+#[allow(clippy::too_many_lines)]
+async fn live_local_server_only_build_pr_289() {
+    let cache = tempdir().expect("cache tempdir");
+    let local_repo = PathBuf::from("/Users/laurensdepaepe/openmohaa");
+    let override_opt = if local_repo.is_dir() {
+        Some(local_repo.clone())
+    } else {
+        None
+    };
+
+    let req = LocalBuildRequest {
+        owner: "MOHCentral".into(),
+        repo: "openmohaa".into(),
+        pr_number: 289,
+        head_sha: "0d3f0ab7f3cfba40cd6a48a07a74ae619ac022b9".into(),
+        cache_dir: cache.path().to_path_buf(),
+        local_repo_override: override_opt,
+        github_token: None,
+        build_target: BuildTarget::ServerOnly,
+    };
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let bins = prepare_local_branch_build(
+        &req,
+        cancel,
+        |line| {
+            if line.contains("error:")
+                || line.contains("fatal error:")
+                || line.contains("CMake Error")
+                || line.starts_with("-- ")
+                || line.starts_with("ninja:")
+            {
+                let _ = std::io::Write::write_all(&mut std::io::stdout(), line.as_bytes());
+                let _ = std::io::Write::write_all(&mut std::io::stdout(), b"\n");
+            }
+        },
+        |msg, pct| {
+            println!("[PROGRESS {pct:?}] {msg}");
+        },
+    )
+    .await
+    .expect("server-only build of PR #289 should succeed");
+
+    println!("Built server-only binary: {}", bins.server_bin.display());
+    assert!(bins.server_bin.is_file());
+    assert!(
+        bins.client_bin.is_none(),
+        "server-only build must not produce a client binary"
+    );
+
+    let assets_dir = PathBuf::from("/Users/laurensdepaepe/Library/Application Support/openmohaa");
+    if assets_dir.join("main").is_dir() {
+        let sandbox = tempdir().expect("sandbox tempdir");
+        let logs: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let logs_cb = logs.clone();
+
+        let manager = SessionManager::new();
+        let launch = LaunchRequest {
+            pr_number: 289,
+            binaries: bins,
+            assets_dir,
+            sandbox_dir: sandbox.path().to_path_buf(),
+            target_game: TargetGame::Base,
+            mode: LaunchMode::ServerOnly,
+            map: "dm/mohdm1".into(),
+            gametype: 1,
+            port: None,
+            player_name: "PG_ServerOnlyTest".into(),
+            no_sound: true,
+            start_minimized: true,
+            extra_server_cvars: String::new(),
+            extra_client_cvars: String::new(),
+        };
+
+        manager
+            .start_session(launch, move |ev| {
+                let line = format!("[{}:{}] {}", ev.source, ev.stream, ev.line);
+                if let Ok(mut guard) = logs_cb.lock() {
+                    guard.push(line);
+                }
+            })
+            .await
+            .expect("start server-only session");
+
+        let mut ready = false;
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let snap = manager.status().await;
+            if snap.server_ready {
+                ready = true;
+                break;
+            }
+        }
+        manager.stop_session().await;
+
+        let captured = logs.lock().expect("logs lock").join("\n");
+        assert!(
+            ready || captured.contains("Server Initialization Complete"),
+            "expected server-only omohaaded to finish initializing; logs:\n{captured}"
+        );
+    }
+
     if local_repo.is_dir() {
         let _ = std::process::Command::new("/opt/homebrew/bin/git")
             .current_dir(&local_repo)

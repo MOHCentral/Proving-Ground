@@ -405,6 +405,17 @@ impl SessionManager {
     where
         F: Fn(LogEvent) + Send + Sync + 'static,
     {
+        if matches!(
+            req.mode,
+            LaunchMode::ServerAndClient | LaunchMode::ClientOnly
+        ) && req.binaries.client_bin.is_none()
+        {
+            return Err(PgError::Launch(
+                "This cached build is server-only and does not include the client binary. Switch Launch mode to Server only, or build Server + Client."
+                    .into(),
+            ));
+        }
+
         if !req.assets_dir.join("main").is_dir() {
             return Err(PgError::Assets(format!(
                 "Invalid MOHAA assets folder (missing main/): {}",
@@ -681,19 +692,22 @@ fn spawn_client(
     player_name: &str,
     on_log: &Arc<dyn Fn(LogEvent) + Send + Sync>,
 ) -> PgResult<Child> {
+    let client_bin = req.binaries.client_bin.as_ref().ok_or_else(|| {
+        PgError::Launch("Client binary is not present in this server-only build.".into())
+    })?;
     let client_args = build_client_args(req, connect_port, player_name);
     on_log(LogEvent {
         source: "client".into(),
         stream: "system".into(),
         line: format!(
             "Launching {} {}",
-            req.binaries.client_bin.display(),
+            client_bin.display(),
             client_args.join(" ")
         ),
     });
 
-    let mut cmd = Command::new(&req.binaries.client_bin);
-    configure_shared_library_env(&mut cmd, &req.binaries, req.binaries.client_bin.parent());
+    let mut cmd = Command::new(client_bin);
+    configure_shared_library_env(&mut cmd, &req.binaries, client_bin.parent());
     cmd.args(&client_args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -755,7 +769,7 @@ mod tests {
             pr_number: 278,
             binaries: LocatedBinaries {
                 server_bin: PathBuf::from("/tmp/omohaaded"),
-                client_bin: PathBuf::from("/tmp/openmohaa"),
+                client_bin: Some(PathBuf::from("/tmp/openmohaa")),
                 lib_dir: PathBuf::from("/tmp"),
                 root_dir: PathBuf::from("/tmp"),
             },
@@ -831,5 +845,29 @@ mod tests {
                 "20"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn rejects_client_launch_on_server_only_build() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("main")).expect("mkdir main");
+        let manager = SessionManager::new();
+
+        for mode in [LaunchMode::ServerAndClient, LaunchMode::ClientOnly] {
+            let mut req = sample_req();
+            req.assets_dir = dir.path().to_path_buf();
+            req.sandbox_dir = dir.path().join("sandbox");
+            req.mode = mode;
+            req.binaries.client_bin = None;
+
+            let err = manager
+                .start_session(req, |_| {})
+                .await
+                .expect_err("must reject client launch on server-only build");
+            assert!(
+                matches!(err, PgError::Launch(ref msg) if msg.contains("server-only")),
+                "unexpected error: {err:?}"
+            );
+        }
     }
 }

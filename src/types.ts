@@ -3,6 +3,7 @@
 export type ThemeMode = "dark" | "light";
 export type TargetGame = "base" | "spearhead" | "breakthrough";
 export type LaunchMode = "server_and_client" | "server_only" | "client_only";
+export type BuildTarget = "server_and_client" | "server_only";
 export type TestVerdict = "passed" | "failed" | "comment";
 
 export interface AppSettings {
@@ -18,6 +19,7 @@ export interface AppSettings {
   default_gametype: number;
   default_no_sound: boolean;
   default_start_minimized: boolean;
+  default_server_only_build: boolean;
   extra_server_cvars: string;
   extra_client_cvars: string;
 }
@@ -154,7 +156,7 @@ export interface PrDetail {
 
 export interface LocatedBinaries {
   server_bin: string;
-  client_bin: string;
+  client_bin: string | null;
   lib_dir: string;
   root_dir: string;
 }

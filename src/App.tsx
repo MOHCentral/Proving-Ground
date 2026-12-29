@@ -57,6 +57,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   default_gametype: 1,
   default_no_sound: false,
   default_start_minimized: false,
+  default_server_only_build: false,
   extra_server_cvars: "",
   extra_client_cvars: "",
 };
@@ -120,6 +121,7 @@ export function App() {
   const [launchConfig, setLaunchConfig] = useState<LaunchConfigState>({
     targetGame: "base",
     mode: "server_and_client",
+    buildTarget: "server_and_client",
     map: "dm/mohdm1",
     gametype: 1,
     port: "",
@@ -169,6 +171,9 @@ export function App() {
       const [detail, cached] = await getPrDetail(prNumber);
       setPrDetail(detail);
       setCachedBuild(cached);
+      if (cached && cached.binaries.client_bin === null) {
+        setLaunchConfig((prev) => ({ ...prev, mode: "server_only" }));
+      }
     } catch (err) {
       setDetailError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -205,6 +210,7 @@ export function App() {
         setLaunchConfig((prev) => ({
           ...prev,
           targetGame: boot.settings.default_target_game,
+          buildTarget: boot.settings.default_server_only_build ? "server_only" : "server_and_client",
           map: boot.settings.default_map || prev.map,
           gametype: boot.settings.default_gametype,
           playerName: boot.auth_user?.login || prev.playerName,
@@ -298,8 +304,12 @@ export function App() {
         source,
         artifact_url:
           source === "ci_artifact" ? prDetail.ci.matching_artifact?.archive_download_url ?? null : null,
+        build_target: source === "local_cmake" ? launchConfig.buildTarget : undefined,
       });
       setCachedBuild(info);
+      if (info.binaries.client_bin === null) {
+        setLaunchConfig((prev) => ({ ...prev, mode: "server_only" }));
+      }
     } catch (err) {
       setPrepareError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -362,6 +372,7 @@ export function App() {
     setLaunchConfig((prev) => ({
       ...prev,
       targetGame: next.default_target_game,
+      buildTarget: next.default_server_only_build ? "server_only" : "server_and_client",
       map: next.default_map || prev.map,
       gametype: next.default_gametype,
       noSound: next.default_no_sound,
