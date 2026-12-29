@@ -346,3 +346,77 @@ async fn live_local_server_only_build_pr_289() {
             .status();
     }
 }
+
+#[tokio::test]
+#[ignore = "launches real OpenMoHAA omohaaded headless and tests UDP RCON status/cvar replies"]
+async fn live_openmohaa_rcon_console_command() {
+    let release_dir = PathBuf::from("/Users/laurensdepaepe/priv/openmohaa/build/Release");
+    let assets_dir = PathBuf::from("/Users/laurensdepaepe/Library/Application Support/openmohaa");
+    assert!(release_dir.is_dir(), "Release build dir missing");
+    assert!(assets_dir.join("main").is_dir(), "MOHAA assets dir missing");
+
+    let binaries = locate_binaries(&release_dir).expect("locate local OpenMoHAA binaries");
+    let sandbox = tempdir().expect("sandbox tempdir");
+    let manager = SessionManager::new();
+    let req = LaunchRequest {
+        pr_number: 289,
+        binaries,
+        assets_dir,
+        sandbox_dir: sandbox.path().to_path_buf(),
+        target_game: TargetGame::Base,
+        mode: LaunchMode::ServerOnly,
+        map: "dm/mohdm1".into(),
+        gametype: 1,
+        port: None,
+        player_name: "PG_RconTest".into(),
+        no_sound: true,
+        start_minimized: true,
+        extra_server_cvars: "+set rconPassword pg_live_test_pass".into(),
+        extra_client_cvars: String::new(),
+    };
+
+    let initial = manager
+        .start_session(req, |_| {})
+        .await
+        .expect("start server-only session for RCON test");
+    let port = initial.port.expect("assigned UDP port");
+
+    let mut ready = false;
+    for _ in 0..30 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if manager.status().await.server_ready {
+            ready = true;
+            break;
+        }
+    }
+    assert!(
+        ready,
+        "omohaaded should reach Server Initialization Complete"
+    );
+
+    let status_lines = pg_core::runner::send_rcon_command(port, "pg_live_test_pass", "status")
+        .await
+        .expect("send RCON status");
+    let status_joined = status_lines.join("\n");
+    println!("RCON status:\n{status_joined}");
+    assert!(
+        status_joined.contains("map: dm/mohdm1"),
+        "expected map: dm/mohdm1 in RCON status reply, got:\n{status_joined}"
+    );
+
+    let host_lines = pg_core::runner::send_rcon_command(port, "pg_live_test_pass", "sv_hostname")
+        .await
+        .expect("send RCON sv_hostname");
+    let host_joined = host_lines.join("\n");
+    println!("RCON sv_hostname:\n{host_joined}");
+    assert!(
+        host_joined.contains("Proving Ground"),
+        "expected Proving Ground in RCON sv_hostname reply, got:\n{host_joined}"
+    );
+
+    manager.stop_session().await;
+    assert!(
+        !manager.status().await.active,
+        "session should stop cleanly"
+    );
+}

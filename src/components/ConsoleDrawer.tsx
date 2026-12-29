@@ -22,6 +22,8 @@ export function ConsoleDrawer({
   const [filter, setFilter] = useState<LogFilter>("all");
   const [autoScroll, setAutoScroll] = useState(true);
   const [command, setCommand] = useState("");
+  const [history, setHistory] = useState<string[]>([]);
+  const [historyIdx, setHistoryIdx] = useState<number | null>(null);
   const [cmdError, setCmdError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const outputRef = useRef<HTMLDivElement>(null);
@@ -57,11 +59,44 @@ export function ConsoleDrawer({
       return;
     }
     setCmdError(null);
+    if (filter === "build" || filter === "client") {
+      setFilter("server");
+    }
     try {
       await onSendCommand(trimmed);
+      setHistory((prev) => {
+        const deduped = prev[prev.length - 1] === trimmed ? prev : [...prev, trimmed];
+        return deduped.length > 50 ? deduped.slice(deduped.length - 50) : deduped;
+      });
+      setHistoryIdx(null);
       setCommand("");
     } catch (err) {
       setCmdError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleCmdKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowUp") {
+      if (history.length === 0) {
+        return;
+      }
+      e.preventDefault();
+      const nextIdx = historyIdx === null ? history.length - 1 : Math.max(0, historyIdx - 1);
+      setHistoryIdx(nextIdx);
+      setCommand(history[nextIdx]);
+    } else if (e.key === "ArrowDown") {
+      if (historyIdx === null) {
+        return;
+      }
+      e.preventDefault();
+      const nextIdx = historyIdx + 1;
+      if (nextIdx >= history.length) {
+        setHistoryIdx(null);
+        setCommand("");
+      } else {
+        setHistoryIdx(nextIdx);
+        setCommand(history[nextIdx]);
+      }
     }
   };
 
@@ -166,7 +201,11 @@ export function ConsoleDrawer({
               className="input mono"
               disabled={!serverRunning}
               value={command}
-              onChange={(e) => setCommand(e.target.value)}
+              onChange={(e) => {
+                setCommand(e.target.value);
+                setHistoryIdx(null);
+              }}
+              onKeyDown={handleCmdKeyDown}
               placeholder={
                 serverRunning
                   ? "Send server command (for example: status, map dm/mohdm1)"

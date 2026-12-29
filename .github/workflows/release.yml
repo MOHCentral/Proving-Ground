@@ -9,7 +9,7 @@ on:
       tag:
         description: "Release tag to create or update"
         required: true
-        default: "v0.1.3"
+        default: "v0.1.4"
         type: string
 
 permissions:
@@ -38,6 +38,10 @@ jobs:
           fi
           cat <<'EOF' > "$RUNNER_TEMP/release-notes.md"
           MOHCentral Proving Ground desktop playtesting workbench for MOHCentral/openmohaa.
+
+          ### What's new in v0.1.4
+          - Fixed Windows dedicated server console commands silently doing nothing by switching Windows command dispatch and shutdown (`quit`) to OpenMoHAA's loopback UDP RCON protocol with an automatic per-session password (redacted from logs).
+          - Console drawer now echoes sent commands, switches automatically from Build/Client to Server when a command is sent, and supports Up/Down command history.
 
           ### What's new in v0.1.3
           - Windows local builds now automatically download and cache WinFlexBison 2.5.25 when `bison` (3+) or `flex` is missing from `PATH`.

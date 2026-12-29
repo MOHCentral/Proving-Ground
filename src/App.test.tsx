@@ -342,4 +342,52 @@ describe("Proving Ground App click-through", () => {
     expect(screen.getByText(/Prepared build is server-only/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Start server \+ client/i })).toBeDisabled();
   });
+
+  it("sends console commands and switches filter from build to server", async () => {
+    const user = userEvent.setup();
+    const activeSession = {
+      ...sampleBootstrap.session,
+      active: true,
+      pr_number: 278,
+      port: 12203,
+      map: "dm/mohdm1",
+      mode: "server_only" as const,
+      server_running: true,
+      server_ready: true,
+      server_pid: 4242,
+    };
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case "get_app_bootstrap":
+          return { ...sampleBootstrap, session: activeSession };
+        case "list_prs":
+          return [samplePr];
+        case "get_session_status":
+          return activeSession;
+        case "send_server_command":
+          return null;
+        default:
+          return null;
+      }
+    });
+
+    render(<App />);
+    const consoleGroup = within(await screen.findByRole("group", { name: /Console source filter/i }));
+    const buildBtn = consoleGroup.getByRole("button", { name: /^Build$/i });
+    const serverBtn = consoleGroup.getByRole("button", { name: /^Server$/i });
+    await user.click(buildBtn);
+    expect(buildBtn).toHaveAttribute("aria-pressed", "true");
+
+    const cmdInput = screen.getByLabelText(/Dedicated server console command/i);
+    await waitFor(() => {
+      expect(cmdInput).toBeEnabled();
+    });
+    await user.type(cmdInput, "  status  ");
+    await user.click(screen.getByRole("button", { name: /^Send$/i }));
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("send_server_command", { command: "status" });
+    });
+    expect(serverBtn).toHaveAttribute("aria-pressed", "true");
+  });
 });

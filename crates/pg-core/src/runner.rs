@@ -2,15 +2,20 @@
 
 //! Managed local `OpenMoHAA` dedicated server + client process runner.
 
-use std::net::UdpSocket;
+use std::net::{SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
+#[cfg(not(windows))]
+use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncBufReadExt, BufReader};
+#[cfg(not(windows))]
+use tokio::process::ChildStdin;
+use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, Notify};
 
 use crate::artifacts::LocatedBinaries;
@@ -112,9 +117,183 @@ pub fn split_args(input: &str) -> Vec<String> {
     args
 }
 
+static RCON_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Returns the last value set for `cvar_name` in a launch argument string.
+#[must_use]
+pub fn extract_cvar_override(extra_args: &str, cvar_name: &str) -> Option<String> {
+    let tokens = split_args(extra_args);
+    let mut found = None;
+    let mut idx = 0;
+    while idx + 2 < tokens.len() {
+        let cmd = tokens[idx].to_ascii_lowercase();
+        let is_set = matches!(
+            cmd.as_str(),
+            "set" | "+set" | "seta" | "+seta" | "sets" | "+sets" | "setu" | "+setu"
+        );
+        if is_set && tokens[idx + 1].eq_ignore_ascii_case(cvar_name) {
+            found = Some(tokens[idx + 2].clone());
+            idx += 3;
+        } else {
+            idx += 1;
+        }
+    }
+    found
+}
+
+/// Detects runtime console commands that update `rconPassword` and returns the new non-empty value.
+#[must_use]
+pub fn parse_rcon_password_change(command: &str) -> Option<String> {
+    let tokens = split_args(command);
+    let first = tokens.first()?.to_ascii_lowercase();
+    let new_value = if matches!(first.as_str(), "set" | "seta" | "sets" | "setu") {
+        let name = tokens.get(1)?;
+        if !name.eq_ignore_ascii_case("rconpassword") {
+            return None;
+        }
+        tokens.get(2)?
+    } else if first == "rconpassword" {
+        tokens.get(1)?
+    } else {
+        return None;
+    };
+    let trimmed = new_value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn generate_rcon_password() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let seq = RCON_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    format!("pg_{pid:x}_{seq:x}_{:x}", nanos & 0xffff_ffff_ffff)
+}
+
+/// Encodes an `OpenMoHAA` out-of-band `UDP` `RCON` command packet.
+#[must_use]
+pub fn encode_rcon_packet(password: &str, command: &str) -> Vec<u8> {
+    let trimmed = command.trim();
+    let mut packet = Vec::with_capacity(5 + 5 + password.len() + 1 + trimmed.len() + 1);
+    packet.extend_from_slice(&[0xff, 0xff, 0xff, 0xff, 0x02]);
+    packet.extend_from_slice(b"rcon ");
+    packet.extend_from_slice(password.as_bytes());
+    packet.push(b' ');
+    packet.extend_from_slice(trimmed.as_bytes());
+    packet.push(0);
+    packet
+}
+
+/// Decodes an `OpenMoHAA` out-of-band `RCON` response packet into printable text.
+#[must_use]
+pub fn decode_rcon_response(packet: &[u8]) -> Option<String> {
+    let body = packet.strip_prefix(&[0xff, 0xff, 0xff, 0xff])?;
+    let body = match body.first() {
+        Some(0x01 | 0x02) => &body[1..],
+        _ => body,
+    };
+    let end = body
+        .iter()
+        .rposition(|&byte| byte != 0)
+        .map_or(0, |idx| idx + 1);
+    let text = String::from_utf8_lossy(&body[..end]);
+    let stripped = if let Some(rest) = text.strip_prefix("print\r\n") {
+        rest
+    } else if let Some(rest) = text.strip_prefix("print\n") {
+        rest
+    } else if let Some(rest) = text.strip_prefix("print") {
+        rest
+    } else {
+        text.as_ref()
+    };
+    Some(stripped.to_string())
+}
+
+fn redact_server_args_for_log(args: &[String]) -> String {
+    let mut out = Vec::with_capacity(args.len());
+    let mut redact_next = false;
+    for arg in args {
+        if redact_next {
+            out.push("***".to_string());
+            redact_next = false;
+            continue;
+        }
+        if arg.eq_ignore_ascii_case("rconPassword") {
+            redact_next = true;
+        }
+        out.push(arg.clone());
+    }
+    out.join(" ")
+}
+
+/// Sends a single `OpenMoHAA` `RCON` command over loopback `UDP` and returns output lines.
+///
+/// # Errors
+/// Returns `PgError::Io` if socket binding, connecting, or sending fails.
+pub async fn send_rcon_command(port: u16, password: &str, command: &str) -> PgResult<Vec<String>> {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+    socket
+        .connect(SocketAddr::from(([127, 0, 0, 1], port)))
+        .await?;
+    socket.send(&encode_rcon_packet(password, trimmed)).await?;
+
+    let mut combined = String::new();
+    let mut buf = vec![0u8; 16384];
+    for idx in 0..64 {
+        let wait = if idx == 0 {
+            Duration::from_millis(800)
+        } else {
+            Duration::from_millis(60)
+        };
+        let Ok(Ok(len)) = tokio::time::timeout(wait, socket.recv(&mut buf)).await else {
+            break;
+        };
+        if let Some(chunk) = decode_rcon_response(&buf[..len]) {
+            combined.push_str(&chunk);
+        }
+    }
+
+    let mut lines: Vec<String> = combined
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line).to_string())
+        .collect();
+    if lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    Ok(lines)
+}
+
+#[cfg(windows)]
+async fn send_rcon_fire_and_forget(port: u16, password: &str, command: &str) {
+    let Ok(socket) = tokio::net::UdpSocket::bind("127.0.0.1:0").await else {
+        return;
+    };
+    if socket
+        .connect(SocketAddr::from(([127, 0, 0, 1], port)))
+        .await
+        .is_err()
+    {
+        return;
+    }
+    let _ = socket.send(&encode_rcon_packet(password, command)).await;
+}
+
 /// Builds command-line arguments for `omohaaded`.
 #[must_use]
 pub fn build_server_args(req: &LaunchRequest, port: u16) -> Vec<String> {
+    build_server_args_with_rcon(req, port, None)
+}
+
+fn build_server_args_with_rcon(
+    req: &LaunchRequest,
+    port: u16,
+    rcon_password: Option<&str>,
+) -> Vec<String> {
     let map = if req.map.trim().is_empty() {
         req.target_game.default_map()
     } else {
@@ -146,10 +325,16 @@ pub fn build_server_args(req: &LaunchRequest, port: u16) -> Vec<String> {
         "+set".into(),
         "g_gametype".into(),
         req.gametype.to_string(),
-        "+map".into(),
-        map.into(),
     ];
 
+    if let Some(pass) = rcon_password
+        && extract_cvar_override(&req.extra_server_cvars, "rconPassword")
+            .is_none_or(|v| v.is_empty())
+    {
+        args.extend(["+set".into(), "rconPassword".into(), pass.into()]);
+    }
+
+    args.extend(["+map".into(), map.into()]);
     args.extend(split_args(&req.extra_server_cvars));
     args
 }
@@ -324,7 +509,10 @@ pub fn spawn_minimize_helper(pid: u32) {
 struct ActiveSession {
     request: LaunchRequest,
     port: u16,
+    rcon_password: String,
+    on_log: Arc<dyn Fn(LogEvent) + Send + Sync>,
     server: Option<Child>,
+    #[cfg(not(windows))]
     server_stdin: Option<ChildStdin>,
     server_ready: bool,
     clients: Vec<Child>,
@@ -357,7 +545,10 @@ impl SessionManager {
                 server_pid = child.id();
             } else {
                 sess.server = None;
-                sess.server_stdin = None;
+                #[cfg(not(windows))]
+                {
+                    sess.server_stdin = None;
+                }
                 sess.server_ready = false;
             }
         }
@@ -433,10 +624,16 @@ impl SessionManager {
         };
 
         let on_log: Arc<dyn Fn(LogEvent) + Send + Sync> = Arc::new(on_log);
+        let rcon_password = extract_cvar_override(&req.extra_server_cvars, "rconPassword")
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(generate_rcon_password);
         let mut session = ActiveSession {
             request: req.clone(),
             port,
+            rcon_password: rcon_password.clone(),
+            on_log: on_log.clone(),
             server: None,
+            #[cfg(not(windows))]
             server_stdin: None,
             server_ready: false,
             clients: Vec::new(),
@@ -446,21 +643,26 @@ impl SessionManager {
             req.mode,
             LaunchMode::ServerAndClient | LaunchMode::ServerOnly
         ) {
-            let server_args = build_server_args(&req, port);
+            let server_args = build_server_args_with_rcon(&req, port, Some(&rcon_password));
             on_log(LogEvent {
                 source: "server".into(),
                 stream: "system".into(),
                 line: format!(
                     "Launching {} {}",
                     req.binaries.server_bin.display(),
-                    server_args.join(" ")
+                    redact_server_args_for_log(&server_args)
                 ),
             });
 
             let mut cmd = Command::new(&req.binaries.server_bin);
             configure_shared_library_env(&mut cmd, &req.binaries, None);
+            let stdin_mode = if cfg!(windows) {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            };
             cmd.args(&server_args)
-                .stdin(Stdio::piped())
+                .stdin(stdin_mode)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
 
@@ -471,6 +673,7 @@ impl SessionManager {
                 PgError::Launch(format!("Failed to launch dedicated server: {err}"))
             })?;
 
+            #[cfg(not(windows))]
             let stdin = child.stdin.take();
             let stdout = child.stdout.take();
             let stderr = child.stderr.take();
@@ -493,7 +696,10 @@ impl SessionManager {
             }
 
             session.server = Some(child);
-            session.server_stdin = stdin;
+            #[cfg(not(windows))]
+            {
+                session.server_stdin = stdin;
+            }
         }
 
         {
@@ -595,23 +801,82 @@ impl SessionManager {
         Ok(self.status().await)
     }
 
-    /// Writes a console command to the running dedicated server's stdin.
+    /// Sends a console command to the running dedicated server.
+    ///
+    /// Uses loopback `UDP` `RCON` on Windows (where `con_win32.c` ignores piped stdin)
+    /// and piped stdin on Unix.
     ///
     /// # Errors
-    /// Returns `PgError::Launch` or `PgError::Io` if no server stdin is available.
+    /// Returns `PgError::Launch` or `PgError::Io` if no server is running or sending fails.
     pub async fn send_server_command(&self, command: &str) -> PgResult<()> {
-        let mut guard = self.inner.lock().await;
-        let sess = guard
-            .as_mut()
-            .ok_or_else(|| PgError::Launch("No active session running.".into()))?;
-        let stdin = sess
-            .server_stdin
-            .as_mut()
-            .ok_or_else(|| PgError::Launch("Dedicated server is not running.".into()))?;
-        let line = format!("{}\n", command.trim());
-        stdin.write_all(line.as_bytes()).await?;
-        stdin.flush().await?;
-        Ok(())
+        let trimmed = command.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+
+        #[cfg(windows)]
+        {
+            let (port, rcon_password, on_log) = {
+                let guard = self.inner.lock().await;
+                let sess = guard
+                    .as_ref()
+                    .ok_or_else(|| PgError::Launch("No active session running.".into()))?;
+                if sess.server.is_none() {
+                    return Err(PgError::Launch("Dedicated server is not running.".into()));
+                }
+                (sess.port, sess.rcon_password.clone(), sess.on_log.clone())
+            };
+
+            on_log(LogEvent {
+                source: "server".into(),
+                stream: "input".into(),
+                line: format!("> {trimmed}"),
+            });
+
+            let lines = send_rcon_command(port, &rcon_password, trimmed).await?;
+            for line in lines {
+                on_log(LogEvent {
+                    source: "server".into(),
+                    stream: "rcon".into(),
+                    line,
+                });
+            }
+
+            if let Some(new_pass) = parse_rcon_password_change(trimmed)
+                && let Some(sess) = self.inner.lock().await.as_mut()
+            {
+                sess.rcon_password = new_pass;
+            }
+            Ok(())
+        }
+
+        #[cfg(not(windows))]
+        {
+            let on_log = {
+                let mut guard = self.inner.lock().await;
+                let sess = guard
+                    .as_mut()
+                    .ok_or_else(|| PgError::Launch("No active session running.".into()))?;
+                let stdin = sess
+                    .server_stdin
+                    .as_mut()
+                    .ok_or_else(|| PgError::Launch("Dedicated server is not running.".into()))?;
+                let line = format!("{trimmed}\n");
+                stdin.write_all(line.as_bytes()).await?;
+                stdin.flush().await?;
+                if let Some(new_pass) = parse_rcon_password_change(trimmed) {
+                    sess.rcon_password = new_pass;
+                }
+                sess.on_log.clone()
+            };
+
+            on_log(LogEvent {
+                source: "server".into(),
+                stream: "input".into(),
+                line: format!("> {trimmed}"),
+            });
+            Ok(())
+        }
     }
 
     /// Stops all spawned client and server processes cleanly.
@@ -629,6 +894,12 @@ impl SessionManager {
             let _ = client.wait().await;
         }
 
+        #[cfg(windows)]
+        if sess.server.is_some() {
+            send_rcon_fire_and_forget(sess.port, &sess.rcon_password, "quit").await;
+        }
+
+        #[cfg(not(windows))]
         if let Some(mut stdin) = sess.server_stdin.take() {
             let _ = stdin.write_all(b"quit\n").await;
             let _ = stdin.flush().await;
@@ -869,5 +1140,99 @@ mod tests {
                 "unexpected error: {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn encodes_and_decodes_openmohaa_rcon_packets() {
+        let encoded = encode_rcon_packet("secret123", "  status  ");
+        assert_eq!(
+            encoded,
+            b"\xff\xff\xff\xff\x02rcon secret123 status\0".to_vec()
+        );
+
+        let reply = b"\xff\xff\xff\xff\x01print\nmap: dm/mohdm1\n\0";
+        assert_eq!(
+            decode_rcon_response(reply),
+            Some("map: dm/mohdm1\n".to_string())
+        );
+
+        let crlf_reply = b"\xff\xff\xff\xff\x01print\r\nline1\r\n";
+        assert_eq!(
+            decode_rcon_response(crlf_reply),
+            Some("line1\r\n".to_string())
+        );
+
+        assert_eq!(decode_rcon_response(b"invalid packet"), None);
+    }
+
+    #[test]
+    fn extracts_rcon_password_override_and_redacts_logs() {
+        assert_eq!(
+            extract_cvar_override(
+                "+set timelimit 20 +set rconPassword first +seta rconpassword \"second pass\"",
+                "rconPassword"
+            ),
+            Some("second pass".to_string())
+        );
+        assert_eq!(
+            extract_cvar_override("+set timelimit 20", "rconPassword"),
+            None
+        );
+
+        let req = sample_req();
+        let args = build_server_args_with_rcon(&req, 12203, Some("top_secret"));
+        assert!(
+            args.windows(3)
+                .any(|w| w == ["+set", "rconPassword", "top_secret"])
+        );
+        let redacted = redact_server_args_for_log(&args);
+        assert!(!redacted.contains("top_secret"));
+        assert!(redacted.contains("rconPassword ***"));
+    }
+
+    #[test]
+    fn parses_runtime_rcon_password_changes() {
+        assert_eq!(
+            parse_rcon_password_change("set rconPassword newpass"),
+            Some("newpass".to_string())
+        );
+        assert_eq!(
+            parse_rcon_password_change("seta rconpassword \"quoted_pass\""),
+            Some("quoted_pass".to_string())
+        );
+        assert_eq!(
+            parse_rcon_password_change("rconPassword direct"),
+            Some("direct".to_string())
+        );
+        assert_eq!(parse_rcon_password_change("set rconPassword \"\""), None);
+        assert_eq!(parse_rcon_password_change("status"), None);
+    }
+
+    #[tokio::test]
+    async fn send_rcon_command_round_trips_over_local_udp() {
+        let server = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock server");
+        let port = server.local_addr().expect("addr").port();
+
+        let task = tokio::spawn(async move {
+            let mut buf = [0u8; 1024];
+            let (len, peer) = server.recv_from(&mut buf).await.expect("recv");
+            assert_eq!(&buf[..len], b"\xff\xff\xff\xff\x02rcon pg_test status\0");
+            server
+                .send_to(b"\xff\xff\xff\xff\x01print\nmap: dm/mohdm1\n", peer)
+                .await
+                .expect("send part 1");
+            server
+                .send_to(b"\xff\xff\xff\xff\x01print\nnum score ping\n", peer)
+                .await
+                .expect("send part 2");
+        });
+
+        let lines = send_rcon_command(port, "pg_test", "status")
+            .await
+            .expect("send rcon");
+        task.await.expect("mock task");
+        assert_eq!(lines, vec!["map: dm/mohdm1", "num score ping"]);
     }
 }
