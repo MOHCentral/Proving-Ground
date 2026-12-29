@@ -5,53 +5,206 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create or update"
+        required: true
+        default: "v0.1.0"
+        type: string
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
 jobs:
-  build-tauri:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            args: --target universal-apple-darwin
-          - os: ubuntu-22.04
-            args: ""
-          - os: windows-latest
-            args: ""
-    runs-on: ${{ matrix.os }}
+  create-release:
+    name: Create draft release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ensure draft release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists."
+            exit 0
+          fi
+          cat <<'EOF' > "$RUNNER_TEMP/release-notes.md"
+          MOHCentral Proving Ground desktop playtesting workbench for MOHCentral/openmohaa.
+
+          ### Downloads
+          - **Windows (x64):** NSIS installer (`*-setup.exe`) and MSI installer (`*.msi`).
+          - **macOS (Universal, Apple Silicon and Intel):** disk image (`*.dmg`).
+
+          ### macOS Gatekeeper note
+          The macOS build is ad-hoc signed and not notarized with an Apple Developer ID. On first launch, open **System Settings > Privacy & Security** and choose **Open Anyway**.
+
+          ### Quick start
+          1. Launch Proving Ground and link your GitHub account (GitHub CLI import, OAuth Device Flow, or Personal Access Token with `public_repo` and `read:user`).
+          2. Point Settings to your MOHAA assets folder (parent of `main/`).
+          3. Pick a pull request from `MOHCentral/openmohaa`, download its CI artifact or build locally, launch a sandboxed server + client, and submit your test report back to the PR.
+          EOF
+          gh release create "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --title "Proving Ground $RELEASE_TAG" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"
+
+  build-windows:
+    name: Build Windows installers
+    needs: create-release
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            libsecret-1-dev \
-            libdbus-1-dev \
-            pkg-config
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
       - run: npm ci
-      - uses: tauri-apps/tauri-action@v0
+      - name: Build Tauri Windows bundles
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI: "true"
           PROVING_GROUND_GITHUB_CLIENT_ID: ${{ vars.PROVING_GROUND_GITHUB_CLIENT_ID }}
+        run: npx tauri build
+      - name: Collect Windows installers
+        id: collect
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(
+            target/release/bundle/nsis/*-setup.exe
+            target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+            src-tauri/target/release/bundle/msi/*.msi
+          )
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No Windows installers found under target/ or src-tauri/target/" >&2
+            find target src-tauri/target -maxdepth 5 2>/dev/null || true
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/windows-release"
+          for f in "${files[@]}"; do
+            echo "Found: $f"
+            cp "$f" "$RUNNER_TEMP/windows-release/"
+          done
+          ls -la "$RUNNER_TEMP/windows-release"
+      - uses: actions/upload-artifact@v4
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "Proving Ground ${{ github.ref_name }}"
-          releaseDraft: true
-          prerelease: false
-          args: ${{ matrix.args }}
+          name: proving-ground-windows
+          path: ${{ runner.temp }}/windows-release/*
+          if-no-files-found: error
+      - name: Upload Windows installers to release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/windows-release/*)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No staged Windows installers found" >&2
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+
+  build-macos:
+    name: Build macOS Universal installer
+    needs: create-release
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - name: Build Tauri macOS Universal bundle
+        env:
+          CI: "true"
+          PROVING_GROUND_GITHUB_CLIENT_ID: ${{ vars.PROVING_GROUND_GITHUB_CLIENT_ID }}
+        run: npx tauri build --target universal-apple-darwin
+      - name: Verify universal architectures and collect DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apps=(
+            target/universal-apple-darwin/release/bundle/macos/*.app
+            src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app
+          )
+          if [ "${#apps[@]}" -eq 0 ]; then
+            echo "No macOS .app bundle found" >&2
+            find target src-tauri/target -maxdepth 5 2>/dev/null || true
+            exit 1
+          fi
+          app="${apps[0]}"
+          bins=("$app"/Contents/MacOS/*)
+          if [ "${#bins[@]}" -eq 0 ]; then
+            echo "No executable found inside $app/Contents/MacOS" >&2
+            exit 1
+          fi
+          bin="${bins[0]}"
+          archs=$(lipo -archs "$bin")
+          echo "Architectures for $bin: $archs"
+          [[ " $archs " == *" arm64 "* ]]
+          [[ " $archs " == *" x86_64 "* ]]
+
+          dmgs=(
+            target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          )
+          if [ "${#dmgs[@]}" -eq 0 ]; then
+            echo "No macOS .dmg installer found" >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/macos-release"
+          for d in "${dmgs[@]}"; do
+            echo "Found: $d"
+            cp "$d" "$RUNNER_TEMP/macos-release/"
+          done
+          ls -la "$RUNNER_TEMP/macos-release"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: proving-ground-macos
+          path: ${{ runner.temp }}/macos-release/*
+          if-no-files-found: error
+      - name: Upload macOS installer to release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/macos-release/*)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No staged macOS installers found" >&2
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+
+  publish-release:
+    name: Publish release
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mark draft release as published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json url,tagName,isDraft,assets
