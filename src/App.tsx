@@ -124,7 +124,7 @@ export function App() {
     buildTarget: "server_and_client",
     map: "dm/mohdm1",
     gametype: 1,
-    port: "",
+    port: "12203",
     playerName: "Tester",
     noSound: false,
     startMinimized: false,

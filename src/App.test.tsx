@@ -208,8 +208,10 @@ describe("Proving Ground App click-through", () => {
     expect(modeSelect).toHaveValue("server_only");
 
     const portInput = screen.getByLabelText(/UDP port/i);
-    await user.type(portInput, "12203");
     expect(portInput).toHaveValue("12203");
+    await user.clear(portInput);
+    await user.type(portInput, "12204");
+    expect(portInput).toHaveValue("12204");
 
     const noSoundCheckbox = screen.getByLabelText(/No sound/i);
     const minimizedCheckbox = screen.getByLabelText(/Start minimized/i);

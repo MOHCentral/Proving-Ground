@@ -320,7 +320,7 @@ export function LaunchDeck({
 
         <div className="field">
           <label htmlFor="launch-port" className="field-label">
-            UDP port (blank = auto)
+            UDP port (default 12203)
           </label>
           <input
             id="launch-port"
@@ -329,7 +329,7 @@ export function LaunchDeck({
             className="input mono tabular"
             value={launchConfig.port}
             onChange={(e) => onChangeConfig({ port: e.target.value.replace(/[^0-9]/g, "") })}
-            placeholder="Auto free port"
+            placeholder="12203"
           />
         </div>
 

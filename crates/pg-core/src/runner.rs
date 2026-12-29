@@ -398,6 +398,9 @@ pub fn build_client_args(
     args
 }
 
+/// Default dedicated server UDP port used when no explicit port is provided.
+pub const DEFAULT_SERVER_PORT: u16 = 12203;
+
 /// Allocates a free local UDP port bound on `127.0.0.1`.
 ///
 /// # Errors
@@ -405,6 +408,21 @@ pub fn build_client_args(
 pub fn find_free_udp_port() -> PgResult<u16> {
     let sock = UdpSocket::bind("127.0.0.1:0")?;
     Ok(sock.local_addr()?.port())
+}
+
+/// Selects the requested server UDP port, or defaults to `12203` (falling back to an ephemeral port if busy).
+///
+/// # Errors
+/// Returns `PgError::Io` if neither `12203` nor an ephemeral port can be bound.
+pub fn select_server_port(requested: Option<u16>) -> PgResult<u16> {
+    if let Some(port) = requested.filter(|&p| p > 0) {
+        return Ok(port);
+    }
+    if let Ok(sock) = UdpSocket::bind(("0.0.0.0", DEFAULT_SERVER_PORT)) {
+        drop(sock);
+        return Ok(DEFAULT_SERVER_PORT);
+    }
+    find_free_udp_port()
 }
 
 fn configure_shared_library_env(
@@ -618,10 +636,7 @@ impl SessionManager {
         self.stop_session().await;
         tokio::fs::create_dir_all(&req.sandbox_dir).await?;
 
-        let port = match req.port {
-            Some(p) if p > 0 => p,
-            _ => find_free_udp_port()?,
-        };
+        let port = select_server_port(req.port)?;
 
         let on_log: Arc<dyn Fn(LogEvent) + Send + Sync> = Arc::new(on_log);
         let rcon_password = extract_cvar_override(&req.extra_server_cvars, "rconPassword")
@@ -1234,5 +1249,26 @@ mod tests {
             .expect("send rcon");
         task.await.expect("mock task");
         assert_eq!(lines, vec!["map: dm/mohdm1", "num score ping"]);
+    }
+
+    #[test]
+    fn selects_default_port_12203_or_falls_back_when_busy() {
+        assert_eq!(select_server_port(Some(12205)).expect("explicit"), 12205);
+
+        if let Ok(holder) = UdpSocket::bind(("0.0.0.0", DEFAULT_SERVER_PORT)) {
+            let fallback = select_server_port(None).expect("fallback while busy");
+            assert_ne!(fallback, 0);
+            assert_ne!(fallback, DEFAULT_SERVER_PORT);
+            drop(holder);
+
+            assert_eq!(
+                select_server_port(None).expect("default when free"),
+                DEFAULT_SERVER_PORT
+            );
+        } else {
+            let fallback = select_server_port(None).expect("fallback when externally busy");
+            assert_ne!(fallback, 0);
+            assert_ne!(fallback, DEFAULT_SERVER_PORT);
+        }
     }
 }

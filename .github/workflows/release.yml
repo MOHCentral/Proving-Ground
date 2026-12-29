@@ -9,7 +9,7 @@ on:
       tag:
         description: "Release tag to create or update"
         required: true
-        default: "v0.1.4"
+        default: "v0.1.5"
         type: string
 
 permissions:
@@ -38,6 +38,9 @@ jobs:
           fi
           cat <<'EOF' > "$RUNNER_TEMP/release-notes.md"
           MOHCentral Proving Ground desktop playtesting workbench for MOHCentral/openmohaa.
+
+          ### What's new in v0.1.5
+          - Set the default dedicated server UDP port to `12203` (falls back to an available ephemeral port if `12203` is already in use).
 
           ### What's new in v0.1.4
           - Fixed Windows dedicated server console commands silently doing nothing by switching Windows command dispatch and shutdown (`quit`) to OpenMoHAA's loopback UDP RCON protocol with an automatic per-session password (redacted from logs).
