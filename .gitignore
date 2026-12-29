@@ -1,0 +1,26 @@
+# Rust / Cargo
+/target/
+**/target/
+
+# Node / Vite / Frontend
+/node_modules/
+/dist/
+npm-debug.log*
+.vite/
+
+# Tauri build artifacts
+/src-tauri/gen/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Local test sandboxes & logs
+*.log
+/sandbox/
+/.env
+/.env.local

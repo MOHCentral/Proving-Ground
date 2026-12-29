@@ -1,0 +1,85 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* Design tokens verified with WCAG AA contrast checks in both dark and light themes. */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --void: #090b0e;
+  --bg: #13171c;
+  --panel: #1a1f26;
+  --rise: #212831;
+
+  --line: #2a333e;
+  --line-strong: #6d7b8c;
+
+  --ink: #e7e5e0;
+  --dim: #98a1ac;
+  --faint: #8a929e;
+
+  --brass: #d9a648;
+  --brass-hover: #e5b864;
+  --brass-ink: #211803;
+  --brass-tint: rgba(217, 166, 72, 0.14);
+
+  --ok: #5ca372;
+  --ok-text: #7fc294;
+  --ok-tint: rgba(92, 163, 114, 0.15);
+
+  --warn: #d98040;
+  --warn-text: #e8a06b;
+  --warn-tint: rgba(217, 128, 64, 0.15);
+
+  --bad: #c4594c;
+  --bad-text: #e08375;
+  --bad-tint: rgba(196, 89, 76, 0.16);
+
+  --face-display: "Bahnschrift", "DIN Alternate", "Arial Narrow", "Segoe UI Variable Display",
+    system-ui, sans-serif;
+  --face-ui: "Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui,
+    sans-serif;
+  --face-mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, Menlo, monospace;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+
+  --shadow-modal: 0 20px 56px rgba(0, 0, 0, 0.52);
+  --shadow-drawer: 8px 0 32px rgba(0, 0, 0, 0.48);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  --void: #e5decb;
+  --bg: #f3efe6;
+  --panel: #faf7f0;
+  --rise: #eae3d5;
+
+  --line: #cfc7b8;
+  --line-strong: #7a7262;
+
+  --ink: #14191f;
+  --dim: #46505c;
+  --faint: #55606e;
+
+  --brass: #8a5b0c;
+  --brass-hover: #704908;
+  --brass-ink: #faf7f0;
+  --brass-tint: rgba(138, 91, 12, 0.12);
+
+  --ok: #1c6b3d;
+  --ok-text: #1c6b3d;
+  --ok-tint: rgba(28, 107, 61, 0.11);
+
+  --warn: #9b4f12;
+  --warn-text: #8c4814;
+  --warn-tint: rgba(155, 79, 18, 0.11);
+
+  --bad: #9c2b23;
+  --bad-text: #9c2b23;
+  --bad-tint: rgba(156, 43, 35, 0.1);
+
+  --shadow-modal: 0 18px 48px rgba(20, 25, 31, 0.22);
+  --shadow-drawer: 8px 0 28px rgba(20, 25, 31, 0.18);
+}

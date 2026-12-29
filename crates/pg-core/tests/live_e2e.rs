@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Live end-to-end verification tests (ignored by default so CI stays offline).
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use pg_core::artifacts::{current_host_platform, locate_binaries};
+use pg_core::auth::import_gh_cli_token;
+use pg_core::config::TargetGame;
+use pg_core::github::GitHubClient;
+use pg_core::runner::{LaunchMode, LaunchRequest, SessionManager};
+use tempfile::tempdir;
+
+#[tokio::test]
+#[ignore = "requires live GitHub auth via gh CLI and network access"]
+async fn live_github_pr_list_and_detail() {
+    let token = import_gh_cli_token().expect("gh auth token required for live test");
+    let client = GitHubClient::new(Some(token)).expect("github client");
+    let host = current_host_platform();
+
+    let viewer = client.get_viewer().await.expect("viewer");
+    println!("Live viewer: @{}", viewer.login);
+
+    let prs = client
+        .list_pull_requests("MOHCentral", "openmohaa", "open", 1)
+        .await
+        .expect("list open PRs");
+    assert!(!prs.is_empty(), "expected at least one open PR");
+    println!(
+        "Loaded {} open PRs; first is #{} ({})",
+        prs.len(),
+        prs[0].number,
+        prs[0].head_ref
+    );
+
+    let detail = client
+        .get_pull_request_detail("MOHCentral", "openmohaa", prs[0].number, &host)
+        .await
+        .expect("PR detail");
+    println!(
+        "PR #{} detail: {} changed files, CI state={}, {} reports",
+        detail.summary.number,
+        detail.changed_files.len(),
+        detail.ci.state,
+        detail.reports.len()
+    );
+
+    // Check artifact matching on a known commit that has a completed Builds run.
+    let artifact_check = client
+        .get_pull_request_detail("MOHCentral", "openmohaa", 278, &host)
+        .await
+        .expect("PR #278 detail");
+    println!(
+        "PR #278 CI state: {} ({})",
+        artifact_check.ci.state, artifact_check.ci.message
+    );
+}
+
+#[tokio::test]
+#[ignore = "launches real OpenMoHAA binaries minimized with no sound"]
+async fn live_openmohaa_server_and_client_minimized_no_sound() {
+    let release_dir = PathBuf::from("/Users/laurensdepaepe/priv/openmohaa/build/Release");
+    let assets_dir = PathBuf::from("/Users/laurensdepaepe/Library/Application Support/openmohaa");
+    assert!(release_dir.is_dir(), "Release build dir missing");
+    assert!(assets_dir.join("main").is_dir(), "MOHAA assets dir missing");
+
+    let binaries = locate_binaries(&release_dir).expect("locate local OpenMoHAA binaries");
+    println!("Server bin: {}", binaries.server_bin.display());
+    println!("Client bin: {}", binaries.client_bin.display());
+    println!("Lib dir: {}", binaries.lib_dir.display());
+
+    let sandbox = tempdir().expect("sandbox tempdir");
+    let logs: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let logs_cb = logs.clone();
+
+    let manager = SessionManager::new();
+    let req = LaunchRequest {
+        pr_number: 999,
+        binaries,
+        assets_dir,
+        sandbox_dir: sandbox.path().to_path_buf(),
+        target_game: TargetGame::Base,
+        mode: LaunchMode::ServerAndClient,
+        map: "dm/mohdm1".into(),
+        gametype: 1,
+        port: None,
+        player_name: "PG_LiveTest".into(),
+        no_sound: true,
+        start_minimized: true,
+        extra_server_cvars: String::new(),
+        extra_client_cvars: String::new(),
+    };
+
+    let snap = manager
+        .start_session(req, move |ev| {
+            let line = format!("[{}:{}] {}", ev.source, ev.stream, ev.line);
+            if line.len() <= 240 {
+                let _ = std::io::Write::write_all(&mut std::io::stdout(), line.as_bytes());
+                let _ = std::io::Write::write_all(&mut std::io::stdout(), b"\n");
+            }
+            if let Ok(mut guard) = logs_cb.lock() {
+                guard.push(line);
+            }
+        })
+        .await
+        .expect("start minimized/muted session");
+
+    println!("Initial snapshot: {snap:?}");
+    assert!(snap.active, "session should be active");
+    assert!(snap.server_running, "server should be running");
+    assert!(snap.no_sound, "no_sound must be true");
+    assert!(snap.start_minimized, "start_minimized must be true");
+
+    // Allow client a few seconds to initialize video (minimized), disable sound, and connect locally.
+    tokio::time::sleep(Duration::from_secs(7)).await;
+
+    let _ = manager.send_server_command("status").await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let mid_snap = manager.status().await;
+    println!("Mid-run snapshot: {mid_snap:?}");
+    assert!(
+        mid_snap.server_ready,
+        "server_ready should flip true from stderr ready line"
+    );
+    assert_eq!(
+        mid_snap.client_count, 1,
+        "client should stay alive connected to server"
+    );
+
+    manager.stop_session().await;
+    let end_snap = manager.status().await;
+    assert!(!end_snap.active, "session should be stopped cleanly");
+
+    let captured = logs.lock().expect("logs lock").join("\n");
+    assert!(
+        captured.contains("Server Initialization Complete"),
+        "expected server initialization complete in logs"
+    );
+    assert!(
+        captured.contains("PG_LiveTest has entered the battle"),
+        "expected client to connect and enter the match"
+    );
+    assert!(
+        !captured.contains("when soundsystem hasn't started"),
+        "client should not crash from disabled sound system"
+    );
+}

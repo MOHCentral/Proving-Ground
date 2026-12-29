@@ -1,0 +1,60 @@
+# MOHCentral Proving Ground
+
+Desktop PR playtesting workbench for [MOHCentral/openmohaa](https://github.com/MOHCentral/openmohaa). Built with Tauri v2, Rust (`crates/pg-core`), and React + TypeScript for Windows, Linux, and macOS.
+
+## What it does
+
+- Browse open, closed, or all pull requests from `MOHCentral/openmohaa` (or any configured owner/repo).
+- Inspect PR descriptions, changed files, CI build status, and existing Proving Ground test reports.
+- Prepare a playable build for any PR commit in two ways:
+  1. **CI Artifact download:** finds the matching `Builds` workflow artifact for your OS and architecture (`out-windows-x64`, `out-windows-x86`, `out-windows-arm64`, `out-macos-multiarch-arm64-x86_64`, `out-linux-amd64`, `out-linux-arm64`, `out-linux-i686`, `out-linux-armhf`), extracts it safely, sets executable permissions, and removes macOS quarantine attributes.
+  2. **Local Branch Build:** fetches `pull/<N>/head` into a dedicated checkout and compiles server + client with CMake (useful when a PR has no CI run yet).
+- Launch a sandboxed local dedicated server (`omohaaded`) and client (`openmohaa`) with isolated `fs_homepath` so your normal game config is never overwritten.
+- Support optional **No sound** (`+set s_volume 0 +set s_muted 1` and `SDL_AUDIODRIVER=dummy`, keeping `s_initsound` enabled so `cgame` sound registration does not crash) and **Start minimized** (`+set r_fullscreen 0 +set in_nograb 1 +set r_mode 3` plus OS window hide/minimize).
+- Spawn a second client connected to the same local server and send console commands to `omohaaded` stdin.
+- Submit structured pass/issue/notes test reports as GitHub PR reviews containing the exact tested commit SHA, OS/arch, game, map, mode, build source, notes, and optional console log excerpt. When reviewing your own PR, GitHub rejects self-approvals so Proving Ground posts the report as a `COMMENT` review and tells you why.
+
+## Linking GitHub
+
+Linking GitHub is needed to download Actions artifacts and post test reports under your username. Tokens are stored in your OS keychain (Windows Credential Manager, macOS Keychain, or Linux Secret Service, with a `0600` file fallback when no keychain service is running).
+
+Three sign-in methods are supported:
+
+1. **GitHub CLI (`gh`):** one-click import from an active `gh auth login` session.
+2. **OAuth Device Flow:** configure a GitHub OAuth App Client ID (with Device Flow enabled) in Settings or at build time via `PROVING_GROUND_GITHUB_CLIENT_ID`.
+3. **Personal Access Token:** classic token with `public_repo` and `read:user` scopes.
+
+## Game assets
+
+Point Proving Ground to your existing MOHAA parent folder containing `main/` (and optionally `mainta/` for Spearhead and `maintt/` for Breakthrough). On startup, standard Windows, macOS, and Linux installation directories are checked automatically.
+
+## Development
+
+Prerequisites:
+
+- Rust stable (1.85+)
+- Node.js 20+ and npm
+- On Linux: `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, `patchelf`, `libsecret-1-dev`, `libdbus-1-dev`, `pkg-config`
+
+Commands:
+
+```bash
+npm install
+npm run typecheck
+npm test
+npm run build
+
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+# Run desktop app in development
+npx tauri dev
+
+# Start the desktop window minimized
+PROVING_GROUND_START_MINIMIZED=1 npx tauri dev
+```
+
+## License
+
+GPL-3.0-only. See [LICENSE](LICENSE).

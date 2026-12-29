@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+import { formatBytesMb, formatShortSha } from "../lib/markdown";
+import {
+  GAMETYPE_OPTIONS,
+  LAUNCH_MODE_OPTIONS,
+  TARGET_GAME_OPTIONS,
+  type CachedBuildInfo,
+  type CiStatus,
+  type LaunchMode,
+  type ProgressPayload,
+  type SessionSnapshot,
+  type TargetGame,
+} from "../types";
+
+export interface LaunchConfigState {
+  targetGame: TargetGame;
+  mode: LaunchMode;
+  map: string;
+  gametype: number;
+  port: string;
+  playerName: string;
+  noSound: boolean;
+  startMinimized: boolean;
+}
+
+interface LaunchDeckProps {
+  prNumber: number;
+  headSha: string;
+  ci: CiStatus;
+  cachedBuild: CachedBuildInfo | null;
+  preparing: boolean;
+  progress: ProgressPayload | null;
+  prepareError: string | null;
+  assetsValid: boolean;
+  signedIn: boolean;
+  session: SessionSnapshot;
+  launchConfig: LaunchConfigState;
+  launchError: string | null;
+  launching: boolean;
+  onChangeConfig: (patch: Partial<LaunchConfigState>) => void;
+  onDownloadCi: () => void;
+  onBuildLocal: () => void;
+  onCancelPrepare: () => void;
+  onLaunch: () => void;
+  onLaunchExtraClient: () => void;
+  onStopSession: () => void;
+  onOpenAuth: () => void;
+  onOpenSettings: () => void;
+}
+
+export function LaunchDeck({
+  prNumber,
+  headSha,
+  ci,
+  cachedBuild,
+  preparing,
+  progress,
+  prepareError,
+  assetsValid,
+  signedIn,
+  session,
+  launchConfig,
+  launchError,
+  launching,
+  onChangeConfig,
+  onDownloadCi,
+  onBuildLocal,
+  onCancelPrepare,
+  onLaunch,
+  onLaunchExtraClient,
+  onStopSession,
+  onOpenAuth,
+  onOpenSettings,
+}: LaunchDeckProps) {
+  const isSessionForThisPr = session.active && session.pr_number === prNumber;
+  const matchingArtifact = ci.matching_artifact;
+
+  let statusChipClass = "chip";
+  let statusText = "Build not prepared";
+  if (isSessionForThisPr) {
+    statusChipClass = "chip chip-ok";
+    statusText = session.server_ready
+      ? `Running on 127.0.0.1:${session.port ?? ""}`
+      : "Session starting";
+  } else if (preparing) {
+    statusChipClass = "chip chip-brass";
+    statusText = progress?.stage === "local_cmake" ? "Building locally" : "Downloading CI build";
+  } else if (cachedBuild) {
+    statusChipClass = "chip chip-ok";
+    statusText =
+      cachedBuild.source === "ci_artifact"
+        ? `Ready (CI artifact, ${formatShortSha(headSha)})`
+        : `Ready (Local build, ${formatShortSha(headSha)})`;
+  } else if (matchingArtifact) {
+    statusChipClass = "chip chip-brass";
+    statusText = `CI artifact available (${formatBytesMb(matchingArtifact.size_in_bytes)})`;
+  }
+
+  return (
+    <section className="launch-deck" aria-label="Build and launch controls">
+      <div className="deck-top">
+        <div className="deck-status-group">
+          <div className="deck-title-line">
+            <h2 className="deck-title">Test Session</h2>
+            <span className={statusChipClass}>
+              <span className="status-dot" aria-hidden="true" />
+              {statusText}
+            </span>
+          </div>
+          <p className="deck-subtitle">
+            {preparing && progress
+              ? progress.message
+              : cachedBuild
+                ? `Isolated sandbox for PR #${prNumber} (${formatShortSha(headSha)}). Your main game config stays untouched.`
+                : ci.message}
+          </p>
+        </div>
+
+        <div className="deck-actions">
+          {preparing ? (
+            <button type="button" className="btn btn-danger" onClick={onCancelPrepare}>
+              Cancel
+            </button>
+          ) : isSessionForThisPr ? (
+            <>
+              {session.server_running && (
+                <button type="button" className="btn" onClick={onLaunchExtraClient}>
+                  Launch 2nd client
+                </button>
+              )}
+              <button type="button" className="btn btn-danger" onClick={onStopSession}>
+                Stop session
+              </button>
+            </>
+          ) : (
+            <>
+              {cachedBuild && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={launching || !assetsValid}
+                  onClick={onLaunch}
+                >
+                  {launching
+                    ? "Starting"
+                    : launchConfig.mode === "server_and_client"
+                      ? "Start server + client"
+                      : launchConfig.mode === "server_only"
+                        ? "Start server"
+                        : "Start client"}
+                </button>
+              )}
+
+              {matchingArtifact &&
+                (signedIn ? (
+                  <button
+                    type="button"
+                    className={`btn ${cachedBuild ? "" : "btn-primary"}`}
+                    onClick={onDownloadCi}
+                  >
+                    {cachedBuild?.source === "ci_artifact"
+                      ? "Re-check CI build"
+                      : "Download CI build"}
+                  </button>
+                ) : (
+                  <button type="button" className="btn btn-primary" onClick={onOpenAuth}>
+                    Link GitHub to download CI build
+                  </button>
+                ))}
+
+              <button
+                type="button"
+                className={`btn ${!cachedBuild && !matchingArtifact ? "btn-primary" : ""}`}
+                onClick={onBuildLocal}
+              >
+                Build locally
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {preparing && (
+        <div>
+          <div
+            className="progress-track"
+            role="progressbar"
+            aria-valuenow={progress?.percent ?? 0}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label={progress?.message || "Preparing build"}
+          >
+            <div
+              className="progress-fill"
+              style={{ width: `${Math.max(4, Math.min(100, progress?.percent ?? 15))}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {!assetsValid && (
+        <div className="notice notice-warn" role="status">
+          <span>Set your MOHAA assets folder (containing main/) before launching a session.</span>
+          <button type="button" className="btn btn-sm" onClick={onOpenSettings}>
+            Choose assets folder
+          </button>
+        </div>
+      )}
+
+      {prepareError && (
+        <div className="notice notice-bad" role="alert">
+          <span>{prepareError}</span>
+        </div>
+      )}
+
+      {launchError && (
+        <div className="notice notice-bad" role="alert">
+          <span>{launchError}</span>
+        </div>
+      )}
+
+      <div className="deck-grid">
+        <div className="field">
+          <label htmlFor="launch-game" className="field-label">
+            Game
+          </label>
+          <select
+            id="launch-game"
+            className="select"
+            value={launchConfig.targetGame}
+            onChange={(e) => {
+              const next = e.target.value as TargetGame;
+              const opt = TARGET_GAME_OPTIONS.find((o) => o.value === next);
+              onChangeConfig({
+                targetGame: next,
+                map: opt ? opt.defaultMap : launchConfig.map,
+              });
+            }}
+          >
+            {TARGET_GAME_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="field">
+          <label htmlFor="launch-mode" className="field-label">
+            Launch mode
+          </label>
+          <select
+            id="launch-mode"
+            className="select"
+            value={launchConfig.mode}
+            onChange={(e) => onChangeConfig({ mode: e.target.value as LaunchMode })}
+          >
+            {LAUNCH_MODE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="field">
+          <label htmlFor="launch-map" className="field-label">
+            Map
+          </label>
+          <input
+            id="launch-map"
+            type="text"
+            className="input mono"
+            value={launchConfig.map}
+            onChange={(e) => onChangeConfig({ map: e.target.value })}
+            placeholder="dm/mohdm1"
+          />
+        </div>
+
+        <div className="field">
+          <label htmlFor="launch-gametype" className="field-label">
+            Gametype
+          </label>
+          <select
+            id="launch-gametype"
+            className="select"
+            value={launchConfig.gametype}
+            onChange={(e) => onChangeConfig({ gametype: Number(e.target.value) })}
+          >
+            {GAMETYPE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="field">
+          <label htmlFor="launch-port" className="field-label">
+            UDP port (blank = auto)
+          </label>
+          <input
+            id="launch-port"
+            type="text"
+            inputMode="numeric"
+            className="input mono tabular"
+            value={launchConfig.port}
+            onChange={(e) => onChangeConfig({ port: e.target.value.replace(/[^0-9]/g, "") })}
+            placeholder="Auto free port"
+          />
+        </div>
+
+        <div className="field">
+          <label htmlFor="launch-player" className="field-label">
+            Player name
+          </label>
+          <input
+            id="launch-player"
+            type="text"
+            className="input"
+            value={launchConfig.playerName}
+            onChange={(e) => onChangeConfig({ playerName: e.target.value })}
+            placeholder="Tester"
+          />
+        </div>
+      </div>
+
+      <div className="deck-flags">
+        <label className="checkbox-label">
+          <input
+            type="checkbox"
+            checked={launchConfig.noSound}
+            onChange={(e) => onChangeConfig({ noSound: e.target.checked })}
+          />
+          <span>No sound (volume 0, muted, dummy audio driver)</span>
+        </label>
+        <label className="checkbox-label">
+          <input
+            type="checkbox"
+            checked={launchConfig.startMinimized}
+            onChange={(e) => onChangeConfig({ startMinimized: e.target.checked })}
+          />
+          <span>Start minimized (windowed, no grab, auto-hide)</span>
+        </label>
+      </div>
+    </section>
+  );
+}

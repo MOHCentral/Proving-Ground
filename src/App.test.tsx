@@ -1,0 +1,280 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import App from "./App";
+import type { BootstrapPayload, PrDetail, PrSummary } from "./types";
+
+const mockInvoke = vi.fn();
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => mockInvoke(...args),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn().mockResolvedValue(() => {}),
+}));
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: vi.fn().mockResolvedValue(null),
+}));
+
+vi.mock("@tauri-apps/plugin-opener", () => ({
+  openUrl: vi.fn().mockResolvedValue(undefined),
+}));
+
+const samplePr: PrSummary = {
+  number: 278,
+  title: "Harden server voting with whitelists",
+  state: "open",
+  draft: false,
+  author_login: "Appelpitje",
+  author_avatar: "https://avatars.githubusercontent.com/u/1?v=4",
+  head_ref: "feat/m6-263-hardened-voting",
+  head_sha: "32b1acea8834302ceea6530e5bdccfeef7086db8",
+  base_ref: "main",
+  updated_at: "2026-12-29T13:14:49Z",
+  html_url: "https://github.com/MOHCentral/openmohaa/pull/278",
+  labels: [{ name: "voting", color: "d9a648" }],
+  comments_count: 1,
+};
+
+const draftPr: PrSummary = {
+  ...samplePr,
+  number: 279,
+  title: "Draft WIP bot navigation tweak",
+  draft: true,
+  author_login: "contributor",
+  head_ref: "wip/bot-nav",
+  head_sha: "abcdef1234567890abcdef1234567890abcdef12",
+};
+
+const sampleDetail: PrDetail = {
+  summary: samplePr,
+  body: "## How to test\nRun `vote map dm/mohdm1` and verify timeout.",
+  created_at: "2026-12-29T13:00:00Z",
+  changed_files: [
+    { filename: "code/fgame/g_cmds.cpp", status: "modified", additions: 42, deletions: 10 },
+  ],
+  ci: {
+    state: "missing",
+    run_id: null,
+    run_name: null,
+    run_url: null,
+    conclusion: null,
+    matching_artifact: null,
+    all_artifacts: [],
+    message: "No CI Builds workflow run found for this commit.",
+  },
+  reports: [],
+};
+
+const sampleBootstrap: BootstrapPayload = {
+  settings: {
+    repo_owner: "MOHCentral",
+    repo_name: "openmohaa",
+    mohaa_assets_dir: "/games/mohaa",
+    cache_dir: "/tmp/pg-cache",
+    local_repo_override: "",
+    github_client_id: "",
+    theme: "dark",
+    default_target_game: "base",
+    default_map: "dm/mohdm1",
+    default_gametype: 1,
+    default_no_sound: true,
+    default_start_minimized: true,
+    extra_server_cvars: "",
+    extra_client_cvars: "",
+  },
+  host: {
+    os: "macos",
+    arch: "aarch64",
+    preferred_artifacts: ["out-macos-multiarch-arm64-x86_64"],
+  },
+  auth_user: {
+    login: "tester",
+    name: "QA Tester",
+    avatar_url: "https://avatars.githubusercontent.com/u/2?v=4",
+    html_url: "https://github.com/tester",
+  },
+  auth_token_present: true,
+  assets: {
+    path: "/games/mohaa",
+    valid: true,
+    has_base: true,
+    has_spearhead: true,
+    has_breakthrough: false,
+    base_pk3_count: 6,
+    message: "Ready: Allied Assault (6 pk3)",
+  },
+  session: {
+    active: false,
+    pr_number: null,
+    port: null,
+    map: null,
+    mode: null,
+    server_running: false,
+    server_ready: false,
+    server_pid: null,
+    client_count: 0,
+    client_pids: [],
+    no_sound: true,
+    start_minimized: true,
+  },
+  gh_cli_available: true,
+  oauth_client_id_configured: false,
+};
+
+describe("Proving Ground App click-through", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      value: {},
+      configurable: true,
+    });
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case "get_app_bootstrap":
+          return sampleBootstrap;
+        case "list_prs":
+          return [samplePr, draftPr];
+        case "get_pr_detail":
+          return [sampleDetail, null];
+        case "save_settings":
+          return sampleBootstrap.assets;
+        case "get_session_status":
+          return sampleBootstrap.session;
+        case "submit_pr_report":
+          return {
+            html_url: "https://github.com/MOHCentral/openmohaa/pull/278#review-1",
+            event_used: "APPROVE",
+            fallback_notice: null,
+          };
+        default:
+          return null;
+      }
+    });
+  });
+
+  it("exercises PR queue filters, detail tabs, launch deck, console, modals, and theme without console errors", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Both PRs load in queue.
+    const prBtn = await screen.findByRole("button", { name: /#278/i });
+    expect(screen.getByRole("button", { name: /#279/i })).toBeInTheDocument();
+
+    // Hide draft toggle filters out #279.
+    await user.click(screen.getByLabelText(/Hide draft pull requests/i));
+    expect(screen.queryByRole("button", { name: /#279/i })).not.toBeInTheDocument();
+    await user.click(screen.getByLabelText(/Hide draft pull requests/i));
+    expect(screen.getByRole("button", { name: /#279/i })).toBeInTheDocument();
+
+    // Search filter narrows queue.
+    const searchInput = screen.getByLabelText(/Search pull requests/i);
+    await user.type(searchInput, "278");
+    expect(screen.queryByRole("button", { name: /#279/i })).not.toBeInTheDocument();
+    await user.clear(searchInput);
+
+    // State filter buttons trigger list_prs with matching state.
+    const prStateGroup = within(screen.getByRole("group", { name: /Pull request state/i }));
+    await user.click(prStateGroup.getByRole("button", { name: /^Closed$/i }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("list_prs", { prState: "closed", page: 1 });
+    });
+    await user.click(prStateGroup.getByRole("button", { name: /^All$/i }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("list_prs", { prState: "all", page: 1 });
+    });
+    await user.click(prStateGroup.getByRole("button", { name: /^Open$/i }));
+
+    // Select PR #278.
+    await user.click(prBtn);
+    expect(
+      await screen.findByRole("heading", { name: /Harden server voting/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/vote map dm\/mohdm1/i)).toBeInTheDocument();
+
+    // LaunchDeck controls update state.
+    const gameSelect = screen.getByLabelText(/^Game$/i);
+    await user.selectOptions(gameSelect, "spearhead");
+    expect(screen.getByLabelText(/^Map$/i)).toHaveValue("dm/mp_bahnhof_dm");
+    await user.selectOptions(gameSelect, "base");
+    expect(screen.getByLabelText(/^Map$/i)).toHaveValue("dm/mohdm1");
+
+    const modeSelect = screen.getByLabelText(/Launch mode/i);
+    await user.selectOptions(modeSelect, "server_only");
+    expect(modeSelect).toHaveValue("server_only");
+
+    const portInput = screen.getByLabelText(/UDP port/i);
+    await user.type(portInput, "12203");
+    expect(portInput).toHaveValue("12203");
+
+    const noSoundCheckbox = screen.getByLabelText(/No sound/i);
+    const minimizedCheckbox = screen.getByLabelText(/Start minimized/i);
+    expect(noSoundCheckbox).toBeChecked();
+    expect(minimizedCheckbox).toBeChecked();
+
+    // Switch detail tabs.
+    await user.click(screen.getByRole("tab", { name: /Changed files/i }));
+    expect(screen.getByText("code/fgame/g_cmds.cpp")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: /Test reports/i }));
+    expect(screen.getByText(/No Proving Ground reports yet/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: /QA Sign-off/i }));
+    await user.type(screen.getByLabelText(/Tester notes/i), "Verified whitelist behavior");
+    await user.click(screen.getByRole("button", { name: /Submit report to GitHub/i }));
+    expect(await screen.findByText(/Report submitted as APPROVE/i)).toBeInTheDocument();
+
+    // Theme toggle switches dark <-> light.
+    await user.click(screen.getByRole("button", { name: /Switch to light theme/i }));
+    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+    await user.click(screen.getByRole("button", { name: /Switch to dark theme/i }));
+    expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+
+    // Auth modal opens, switches all 3 tabs, and closes with Escape.
+    await user.click(screen.getByRole("button", { name: /@tester/i }));
+    expect(screen.getByRole("dialog", { name: /Link GitHub account/i })).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: /Device Flow/i }));
+    expect(screen.getByLabelText(/GitHub OAuth App Client ID/i)).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: /Personal Token/i }));
+    expect(screen.getByLabelText(/Personal access token/i)).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: /GitHub CLI/i }));
+    expect(screen.getByRole("button", { name: /Import token from gh CLI/i })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    // Settings modal opens and closes with Escape.
+    await user.click(screen.getByRole("button", { name: /^Settings$/i }));
+    expect(screen.getByRole("dialog", { name: /Settings/i })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    // Console drawer source tabs, pause scroll toggle, and collapse/expand.
+    const consoleGroup = within(screen.getByRole("group", { name: /Console source filter/i }));
+    await user.click(consoleGroup.getByRole("button", { name: /^Build$/i }));
+    await user.click(consoleGroup.getByRole("button", { name: /^Server$/i }));
+    await user.click(consoleGroup.getByRole("button", { name: /^Client$/i }));
+    await user.click(consoleGroup.getByRole("button", { name: /^All$/i }));
+    await user.click(screen.getByRole("button", { name: /Pause scroll/i }));
+    expect(screen.getByRole("button", { name: /Resume scroll/i })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Hide console/i }));
+    expect(screen.getByRole("button", { name: /Show console/i })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Show console/i }));
+    expect(screen.getByLabelText(/Dedicated server console command/i)).toBeDisabled();
+
+    // Mobile queue drawer opens and closes with Escape.
+    await user.click(screen.getByRole("button", { name: /Open PR queue/i }));
+    expect(document.getElementById("pr-queue-sidebar")).toHaveClass("open");
+    await user.keyboard("{Escape}");
+    expect(document.getElementById("pr-queue-sidebar")).not.toHaveClass("open");
+
+    expect(errorSpy).not.toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+});
