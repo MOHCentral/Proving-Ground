@@ -737,7 +737,10 @@ mod tests {
         assert!(server_only.contains(&"-DBUILD_SERVER=ON"));
         assert!(server_only.contains(&"-DBUILD_CLIENT=OFF"));
         assert!(server_only.contains(&"-DBUILD_RENDERER_GL1=OFF"));
-        assert!(cmake_build_targets(BuildTarget::ServerAndClient).is_empty());
+        assert_eq!(
+            cmake_build_targets(BuildTarget::ServerAndClient),
+            &[] as &[&str]
+        );
         assert_eq!(
             cmake_build_targets(BuildTarget::ServerOnly),
             ["omohaaded", "game"]
