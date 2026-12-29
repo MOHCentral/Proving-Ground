@@ -30,13 +30,17 @@ fn check_tool_exists(tool: &str, hint: &str) -> PgResult<PathBuf> {
     let Some(resolved) = env_path::resolve_tool_in_path(tool, &path_env) else {
         return Err(PgError::Build(format!("{tool} not found on PATH. {hint}")));
     };
-    let ok = std::process::Command::new(&resolved)
-        .env("PATH", &path_env)
+    let mut cmd = std::process::Command::new(&resolved);
+    cmd.env("PATH", &path_env)
         .arg("--version")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let ok = cmd.status().is_ok_and(|s| s.success());
     if ok {
         Ok(resolved)
     } else {
@@ -50,14 +54,25 @@ fn check_tool_exists(tool: &str, hint: &str) -> PgResult<PathBuf> {
 fn find_ninja() -> Option<PathBuf> {
     let path_env = env_path::augmented_path_env();
     let ninja = env_path::resolve_tool_in_path("ninja", &path_env)?;
-    let ok = std::process::Command::new(&ninja)
-        .env("PATH", &path_env)
+    let mut cmd = std::process::Command::new(&ninja);
+    cmd.env("PATH", &path_env)
         .arg("--version")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let ok = cmd.status().is_ok_and(|s| s.success());
     ok.then_some(ninja)
+}
+
+#[cfg(windows)]
+fn has_windows_compiler_in_path(path_env: &std::ffi::OsStr) -> bool {
+    ["cl", "clang", "gcc"]
+        .iter()
+        .any(|cc| env_path::resolve_tool_in_path(cc, path_env).is_some())
 }
 
 #[cfg(target_os = "macos")]
@@ -104,7 +119,10 @@ where
     L: Fn(&str) + Send + Sync + 'static,
     P: Fn(&str, Option<f64>) + Send + Sync,
 {
-    let git_bin = check_tool_exists("git", "Install Git and make sure it is available in PATH.")?;
+    let git_bin = check_tool_exists(
+        "git",
+        "Install Git for Windows (or add git.exe to PATH) and retry.",
+    )?;
     let cmake_bin = check_tool_exists(
         "cmake",
         "Install CMake 3.25+ and make sure it is available in PATH.",
@@ -189,7 +207,8 @@ where
 
     on_progress("Checking out PR commit...", Some(35.0));
     if checkout_dir.exists() {
-        let _ = Command::new(&git_bin)
+        let mut remove_cmd = Command::new(&git_bin);
+        remove_cmd
             .env("PATH", &path_env)
             .current_dir(&repo_dir)
             .args([
@@ -197,9 +216,10 @@ where
                 "remove",
                 "--force",
                 &checkout_dir.to_string_lossy(),
-            ])
-            .output()
-            .await;
+            ]);
+        #[cfg(windows)]
+        remove_cmd.creation_flags(0x0800_0000);
+        let _ = remove_cmd.output().await;
         if checkout_dir.exists() {
             let _ = tokio::fs::remove_dir_all(&checkout_dir).await;
         }
@@ -258,6 +278,30 @@ where
             "-DBUILD_TESTING=OFF",
         ]);
 
+    #[cfg(windows)]
+    {
+        // Only force Ninja on Windows when a compiler is already available in PATH;
+        // otherwise let CMake auto-select the installed Visual Studio generator.
+        if let Some(ninja_bin) = find_ninja()
+            && has_windows_compiler_in_path(&path_env)
+        {
+            configure
+                .args(["-G", "Ninja"])
+                .arg(format!("-DCMAKE_MAKE_PROGRAM={}", ninja_bin.display()));
+        }
+        if env_path::resolve_tool_in_path("flex", &path_env).is_none()
+            && let Some(win_flex) = env_path::resolve_tool_in_path("win_flex", &path_env)
+        {
+            configure.arg(format!("-DFLEX_EXECUTABLE={}", win_flex.display()));
+        }
+        if env_path::resolve_tool_in_path("bison", &path_env).is_none()
+            && let Some(win_bison) = env_path::resolve_tool_in_path("win_bison", &path_env)
+        {
+            configure.arg(format!("-DBISON_EXECUTABLE={}", win_bison.display()));
+        }
+    }
+
+    #[cfg(not(windows))]
     if let Some(ninja_bin) = find_ninja() {
         configure
             .args(["-G", "Ninja"])
@@ -317,6 +361,8 @@ where
     L: Fn(&str) + Send + Sync,
 {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
     let mut child = cmd
         .spawn()
         .map_err(|err| PgError::Build(format!("Failed to start command: {err}")))?;
