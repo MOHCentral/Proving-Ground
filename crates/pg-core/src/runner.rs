@@ -239,6 +239,15 @@ fn configure_shared_library_env(
                 dirs.insert(0, extra_str);
             }
         }
+        #[cfg(target_os = "macos")]
+        for brew_lib in [
+            "/opt/homebrew/opt/openal-soft/lib",
+            "/usr/local/opt/openal-soft/lib",
+        ] {
+            if std::path::Path::new(brew_lib).is_dir() && !dirs.iter().any(|d| d == brew_lib) {
+                dirs.push(brew_lib.to_string());
+            }
+        }
         let var_name = if cfg!(target_os = "macos") {
             "DYLD_LIBRARY_PATH"
         } else {

@@ -10,7 +10,9 @@ use pg_core::artifacts::{current_host_platform, locate_binaries};
 use pg_core::auth::import_gh_cli_token;
 use pg_core::config::TargetGame;
 use pg_core::github::GitHubClient;
+use pg_core::local_build::{LocalBuildRequest, prepare_local_branch_build};
 use pg_core::runner::{LaunchMode, LaunchRequest, SessionManager};
+use std::sync::atomic::AtomicBool;
 use tempfile::tempdir;
 
 #[tokio::test]
@@ -147,4 +149,70 @@ async fn live_openmohaa_server_and_client_minimized_no_sound() {
         !captured.contains("when soundsystem hasn't started"),
         "client should not crash from disabled sound system"
     );
+}
+
+#[tokio::test]
+#[ignore = "compiles OpenMoHAA PR #289 locally; run under stripped PATH to simulate Finder launch"]
+async fn live_local_build_pr_289_with_stripped_path() {
+    let cache = tempdir().expect("cache tempdir");
+    let local_repo = PathBuf::from("/Users/laurensdepaepe/openmohaa");
+    let override_opt = if local_repo.is_dir() {
+        Some(local_repo.clone())
+    } else {
+        None
+    };
+
+    let req = LocalBuildRequest {
+        owner: "MOHCentral".into(),
+        repo: "openmohaa".into(),
+        pr_number: 289,
+        head_sha: "0d3f0ab7f3cfba40cd6a48a07a74ae619ac022b9".into(),
+        cache_dir: cache.path().to_path_buf(),
+        local_repo_override: override_opt,
+        github_token: None,
+    };
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let bins = prepare_local_branch_build(
+        &req,
+        cancel,
+        |line| {
+            if line.contains("error:")
+                || line.contains("fatal error:")
+                || line.starts_with("-- ")
+                || line.starts_with("ninja:")
+                || line.starts_with('[')
+            {
+                let _ = std::io::Write::write_all(&mut std::io::stdout(), line.as_bytes());
+                let _ = std::io::Write::write_all(&mut std::io::stdout(), b"\n");
+            }
+        },
+        |msg, pct| {
+            println!("[PROGRESS {pct:?}] {msg}");
+        },
+    )
+    .await
+    .expect("local build of PR #289 should succeed under stripped PATH");
+
+    println!("Built server: {}", bins.server_bin.display());
+    println!("Built client: {}", bins.client_bin.display());
+    assert!(bins.server_bin.is_file());
+    assert!(bins.client_bin.is_file());
+
+    // Prune the temporary worktree registration from the local override repo.
+    if local_repo.is_dir() {
+        let _ = std::process::Command::new("/opt/homebrew/bin/git")
+            .current_dir(&local_repo)
+            .args([
+                "worktree",
+                "remove",
+                "--force",
+                &cache.path().join("checkouts/pr-289").to_string_lossy(),
+            ])
+            .status();
+        let _ = std::process::Command::new("/opt/homebrew/bin/git")
+            .current_dir(&local_repo)
+            .args(["worktree", "prune"])
+            .status();
+    }
 }

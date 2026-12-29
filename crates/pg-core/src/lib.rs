@@ -5,6 +5,7 @@
 pub mod artifacts;
 pub mod auth;
 pub mod config;
+pub mod env_path;
 pub mod error;
 pub mod github;
 pub mod local_build;

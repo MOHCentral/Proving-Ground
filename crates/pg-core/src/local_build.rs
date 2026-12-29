@@ -11,6 +11,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
 use crate::artifacts::{LocatedBinaries, locate_binaries};
+use crate::env_path;
 use crate::error::{PgError, PgResult};
 
 #[derive(Clone, Debug)]
@@ -24,27 +25,56 @@ pub struct LocalBuildRequest {
     pub github_token: Option<String>,
 }
 
-fn check_tool_exists(tool: &str, hint: &str) -> PgResult<()> {
-    let ok = std::process::Command::new(tool)
+fn check_tool_exists(tool: &str, hint: &str) -> PgResult<PathBuf> {
+    let path_env = env_path::augmented_path_env();
+    let Some(resolved) = env_path::resolve_tool_in_path(tool, &path_env) else {
+        return Err(PgError::Build(format!("{tool} not found on PATH. {hint}")));
+    };
+    let ok = std::process::Command::new(&resolved)
+        .env("PATH", &path_env)
         .arg("--version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success());
     if ok {
-        Ok(())
+        Ok(resolved)
     } else {
-        Err(PgError::Build(format!("{tool} not found on PATH. {hint}")))
+        Err(PgError::Build(format!(
+            "{tool} at {} failed to run. {hint}",
+            resolved.display()
+        )))
     }
 }
 
-fn has_ninja() -> bool {
-    std::process::Command::new("ninja")
+fn find_ninja() -> Option<PathBuf> {
+    let path_env = env_path::augmented_path_env();
+    let ninja = env_path::resolve_tool_in_path("ninja", &path_env)?;
+    let ok = std::process::Command::new(&ninja)
+        .env("PATH", &path_env)
         .arg("--version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .is_ok_and(|s| s.success())
+        .is_ok_and(|s| s.success());
+    ok.then_some(ninja)
+}
+
+#[cfg(target_os = "macos")]
+fn brew_pkg_prefix(pkg: &str) -> Option<PathBuf> {
+    let path_env = env_path::augmented_path_env();
+    let brew = env_path::resolve_tool_in_path("brew", &path_env)?;
+    let out = std::process::Command::new(&brew)
+        .env("PATH", &path_env)
+        .args(["--prefix", pkg])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let prefix = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let path = PathBuf::from(prefix);
+    path.is_dir().then_some(path)
 }
 
 /// Computes `CMAKE_PREFIX_PATH` entries for Homebrew keg-only dependencies on macOS.
@@ -52,15 +82,8 @@ fn has_ninja() -> bool {
 fn macos_prefix_paths() -> Vec<String> {
     let mut paths = Vec::new();
     for pkg in ["openal-soft", "sdl2", "curl"] {
-        if let Ok(out) = std::process::Command::new("brew")
-            .args(["--prefix", pkg])
-            .output()
-            && out.status.success()
-        {
-            let prefix = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !prefix.is_empty() && Path::new(&prefix).is_dir() {
-                paths.push(prefix);
-            }
+        if let Some(prefix) = brew_pkg_prefix(pkg) {
+            paths.push(prefix.to_string_lossy().into_owned());
         }
     }
     paths
@@ -81,11 +104,12 @@ where
     L: Fn(&str) + Send + Sync + 'static,
     P: Fn(&str, Option<f64>) + Send + Sync,
 {
-    check_tool_exists("git", "Install Git and make sure it is available in PATH.")?;
-    check_tool_exists(
+    let git_bin = check_tool_exists("git", "Install Git and make sure it is available in PATH.")?;
+    let cmake_bin = check_tool_exists(
         "cmake",
         "Install CMake 3.25+ and make sure it is available in PATH.",
     )?;
+    let path_env = env_path::augmented_path_env();
 
     let short_sha = if req.head_sha.len() > 8 {
         &req.head_sha[..8]
@@ -127,7 +151,7 @@ where
         on_progress("Cloning OpenMoHAA repository cache...", Some(10.0));
         on_log(&format!("Cloning bare mirror from {remote_url}..."));
         run_streaming(
-            Command::new("git").args([
+            Command::new(&git_bin).env("PATH", &path_env).args([
                 "clone",
                 "--filter=blob:none",
                 "--bare",
@@ -150,12 +174,10 @@ where
     );
     let fetch_ref = format!("pull/{}/head", req.pr_number);
     run_streaming(
-        Command::new("git").current_dir(&repo_dir).args([
-            "fetch",
-            "--force",
-            &remote_url,
-            &fetch_ref,
-        ]),
+        Command::new(&git_bin)
+            .env("PATH", &path_env)
+            .current_dir(&repo_dir)
+            .args(["fetch", "--force", &remote_url, &fetch_ref]),
         cancel.clone(),
         &on_log,
     )
@@ -167,7 +189,8 @@ where
 
     on_progress("Checking out PR commit...", Some(35.0));
     if checkout_dir.exists() {
-        let _ = Command::new("git")
+        let _ = Command::new(&git_bin)
+            .env("PATH", &path_env)
             .current_dir(&repo_dir)
             .args([
                 "worktree",
@@ -186,14 +209,17 @@ where
     }
 
     run_streaming(
-        Command::new("git").current_dir(&repo_dir).args([
-            "worktree",
-            "add",
-            "--detach",
-            "--force",
-            &checkout_dir.to_string_lossy(),
-            "FETCH_HEAD",
-        ]),
+        Command::new(&git_bin)
+            .env("PATH", &path_env)
+            .current_dir(&repo_dir)
+            .args([
+                "worktree",
+                "add",
+                "--detach",
+                "--force",
+                &checkout_dir.to_string_lossy(),
+                "FETCH_HEAD",
+            ]),
         cancel.clone(),
         &on_log,
     )
@@ -215,8 +241,9 @@ where
     on_progress("Configuring CMake build...", Some(50.0));
     tokio::fs::create_dir_all(&build_dir).await?;
 
-    let mut configure = Command::new("cmake");
+    let mut configure = Command::new(&cmake_bin);
     configure
+        .env("PATH", &path_env)
         .arg("-S")
         .arg(&checkout_dir)
         .arg("-B")
@@ -231,16 +258,35 @@ where
             "-DBUILD_TESTING=OFF",
         ]);
 
-    if has_ninja() {
-        configure.args(["-G", "Ninja"]);
+    if let Some(ninja_bin) = find_ninja() {
+        configure
+            .args(["-G", "Ninja"])
+            .arg(format!("-DCMAKE_MAKE_PROGRAM={}", ninja_bin.display()));
     }
 
     #[cfg(target_os = "macos")]
     {
-        configure.arg("-DBUILD_MACOS_APP=OFF");
+        let native_arch = match std::env::consts::ARCH {
+            "aarch64" => "arm64",
+            _ => "x86_64",
+        };
+        configure
+            .arg("-DBUILD_MACOS_APP=OFF")
+            .arg(format!("-DCMAKE_OSX_ARCHITECTURES={native_arch}"));
         let prefixes = macos_prefix_paths();
         if !prefixes.is_empty() {
             configure.arg(format!("-DCMAKE_PREFIX_PATH={}", prefixes.join(";")));
+        }
+        // Prefer Homebrew openal-soft over Apple's deprecated OpenAL.framework (which lacks alext.h).
+        if let Some(openal_prefix) = brew_pkg_prefix("openal-soft") {
+            let include_dir = openal_prefix.join("include/AL");
+            let lib_file = openal_prefix.join("lib/libopenal.dylib");
+            if include_dir.is_dir() {
+                configure.arg(format!("-DOPENAL_INCLUDE_DIR={}", include_dir.display()));
+            }
+            if lib_file.is_file() {
+                configure.arg(format!("-DOPENAL_LIBRARY={}", lib_file.display()));
+            }
         }
     }
 
@@ -251,8 +297,9 @@ where
     }
 
     on_progress("Compiling server and client...", Some(65.0));
-    let mut build = Command::new("cmake");
+    let mut build = Command::new(&cmake_bin);
     build
+        .env("PATH", &path_env)
         .arg("--build")
         .arg(&build_dir)
         .args(["--config", "RelWithDebInfo", "--parallel"]);

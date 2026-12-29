@@ -9,7 +9,7 @@ on:
       tag:
         description: "Release tag to create or update"
         required: true
-        default: "v0.1.0"
+        default: "v0.1.1"
         type: string
 
 permissions:
@@ -136,7 +136,12 @@ jobs:
         env:
           CI: "true"
           PROVING_GROUND_GITHUB_CLIENT_ID: ${{ vars.PROVING_GROUND_GITHUB_CLIENT_ID }}
-        run: npx tauri build --target universal-apple-darwin
+        run: |
+          if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            npx tauri build --target universal-apple-darwin --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'
+          else
+            npx tauri build --target universal-apple-darwin
+          fi
       - name: Verify universal architectures and collect DMG
         shell: bash
         run: |
@@ -162,6 +167,7 @@ jobs:
           echo "Architectures for $bin: $archs"
           [[ " $archs " == *" arm64 "* ]]
           [[ " $archs " == *" x86_64 "* ]]
+          codesign --verify --deep --strict --verbose=2 "$app"
 
           dmgs=(
             target/universal-apple-darwin/release/bundle/dmg/*.dmg

@@ -10,6 +10,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::config::config_dir;
+use crate::env_path;
 use crate::error::{PgError, PgResult};
 
 const KEYRING_SERVICE: &str = "org.mohcentral.proving-ground";
@@ -146,10 +147,14 @@ impl AuthManager {
     }
 }
 
-/// Checks whether the GitHub CLI (`gh`) is available on PATH.
+/// Checks whether the GitHub CLI (`gh`) is available on the augmented `PATH`.
 #[must_use]
 pub fn is_gh_cli_available() -> bool {
-    Command::new("gh")
+    let Some(gh) = env_path::resolve_tool("gh") else {
+        return false;
+    };
+    Command::new(gh)
+        .env("PATH", env_path::augmented_path_env())
         .arg("--version")
         .output()
         .is_ok_and(|out| out.status.success())
@@ -160,7 +165,10 @@ pub fn is_gh_cli_available() -> bool {
 /// # Errors
 /// Returns `PgError::Auth` if `gh` is missing, not authenticated, or returns empty output.
 pub fn import_gh_cli_token() -> PgResult<String> {
-    let output = Command::new("gh")
+    let gh = env_path::resolve_tool("gh")
+        .ok_or_else(|| PgError::Auth("gh CLI not found on PATH".into()))?;
+    let output = Command::new(gh)
+        .env("PATH", env_path::augmented_path_env())
         .args(["auth", "token"])
         .output()
         .map_err(|err| PgError::Auth(format!("Could not run gh CLI: {err}")))?;
