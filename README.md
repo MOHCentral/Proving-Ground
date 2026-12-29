@@ -32,7 +32,7 @@ Point Proving Ground to your existing MOHAA parent folder containing `main/` (an
 
 Prerequisites:
 
-- Rust stable (1.85+)
+- Rust stable (1.94+)
 - Node.js 20+ and npm
 - On Linux: `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, `patchelf`, `libsecret-1-dev`, `libdbus-1-dev`, `pkg-config`
 

@@ -55,12 +55,11 @@ fn macos_prefix_paths() -> Vec<String> {
         if let Ok(out) = std::process::Command::new("brew")
             .args(["--prefix", pkg])
             .output()
+            && out.status.success()
         {
-            if out.status.success() {
-                let prefix = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !prefix.is_empty() && Path::new(&prefix).is_dir() {
-                    paths.push(prefix);
-                }
+            let prefix = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !prefix.is_empty() && Path::new(&prefix).is_dir() {
+                paths.push(prefix);
             }
         }
     }

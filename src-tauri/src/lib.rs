@@ -34,10 +34,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(app_state)
         .setup(|app| {
-            if should_start_minimized() {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.minimize();
-                }
+            if should_start_minimized()
+                && let Some(window) = app.get_webview_window("main")
+            {
+                let _ = window.minimize();
             }
             Ok(())
         })

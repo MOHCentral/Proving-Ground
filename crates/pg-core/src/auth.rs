@@ -79,11 +79,11 @@ impl AuthManager {
             return Err(PgError::Auth("Token cannot be empty".into()));
         }
 
-        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT) {
-            if entry.set_password(trimmed).is_ok() {
-                self.remove_fallback_file();
-                return Ok(());
-            }
+        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
+            && entry.set_password(trimmed).is_ok()
+        {
+            self.remove_fallback_file();
+            return Ok(());
         }
 
         self.write_fallback_file(trimmed)
@@ -92,12 +92,12 @@ impl AuthManager {
     /// Loads the stored GitHub token from the OS keychain or fallback file.
     #[must_use]
     pub fn load_token(&self) -> Option<String> {
-        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT) {
-            if let Ok(token) = entry.get_password() {
-                let trimmed = token.trim();
-                if !trimmed.is_empty() {
-                    return Some(trimmed.to_string());
-                }
+        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
+            && let Ok(token) = entry.get_password()
+        {
+            let trimmed = token.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
             }
         }
 
@@ -138,10 +138,10 @@ impl AuthManager {
     }
 
     fn remove_fallback_file(&self) {
-        if let Some(path) = &self.fallback_file {
-            if path.exists() {
-                let _ = fs::remove_file(path);
-            }
+        if let Some(path) = &self.fallback_file
+            && path.exists()
+        {
+            let _ = fs::remove_file(path);
         }
     }
 }

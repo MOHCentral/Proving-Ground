@@ -271,29 +271,27 @@ impl GitHubClient {
             .request(reqwest::Method::GET, &reviews_url)
             .send()
             .await
+            && resp.status().is_success()
+            && let Ok(raw_reviews) = resp.json::<Vec<RawReview>>().await
         {
-            if resp.status().is_success() {
-                if let Ok(raw_reviews) = resp.json::<Vec<RawReview>>().await {
-                    for rev in raw_reviews {
-                        let body = rev.body.unwrap_or_default();
-                        if let Some(meta) = parse_report_marker(&body) {
-                            let is_current_sha = meta.sha.eq_ignore_ascii_case(head_sha)
-                                || (meta.sha.len() >= 7
-                                    && head_sha
-                                        .to_ascii_lowercase()
-                                        .starts_with(&meta.sha.to_ascii_lowercase()));
-                            reports.push(ParsedTestReport {
-                                author: rev.user.login,
-                                avatar_url: rev.user.avatar_url,
-                                submitted_at: rev.submitted_at.unwrap_or_default(),
-                                html_url: rev.html_url,
-                                review_state: rev.state,
-                                notes_excerpt: extract_notes_excerpt(&body),
-                                metadata: meta,
-                                is_current_sha,
-                            });
-                        }
-                    }
+            for rev in raw_reviews {
+                let body = rev.body.unwrap_or_default();
+                if let Some(meta) = parse_report_marker(&body) {
+                    let is_current_sha = meta.sha.eq_ignore_ascii_case(head_sha)
+                        || (meta.sha.len() >= 7
+                            && head_sha
+                                .to_ascii_lowercase()
+                                .starts_with(&meta.sha.to_ascii_lowercase()));
+                    reports.push(ParsedTestReport {
+                        author: rev.user.login,
+                        avatar_url: rev.user.avatar_url,
+                        submitted_at: rev.submitted_at.unwrap_or_default(),
+                        html_url: rev.html_url,
+                        review_state: rev.state,
+                        notes_excerpt: extract_notes_excerpt(&body),
+                        metadata: meta,
+                        is_current_sha,
+                    });
                 }
             }
         }
@@ -306,29 +304,27 @@ impl GitHubClient {
             .request(reqwest::Method::GET, &comments_url)
             .send()
             .await
+            && resp.status().is_success()
+            && let Ok(raw_comments) = resp.json::<Vec<RawIssueComment>>().await
         {
-            if resp.status().is_success() {
-                if let Ok(raw_comments) = resp.json::<Vec<RawIssueComment>>().await {
-                    for c in raw_comments {
-                        let body = c.body.unwrap_or_default();
-                        if let Some(meta) = parse_report_marker(&body) {
-                            let is_current_sha = meta.sha.eq_ignore_ascii_case(head_sha)
-                                || (meta.sha.len() >= 7
-                                    && head_sha
-                                        .to_ascii_lowercase()
-                                        .starts_with(&meta.sha.to_ascii_lowercase()));
-                            reports.push(ParsedTestReport {
-                                author: c.user.login,
-                                avatar_url: c.user.avatar_url,
-                                submitted_at: c.created_at,
-                                html_url: c.html_url,
-                                review_state: "COMMENT".to_string(),
-                                notes_excerpt: extract_notes_excerpt(&body),
-                                metadata: meta,
-                                is_current_sha,
-                            });
-                        }
-                    }
+            for c in raw_comments {
+                let body = c.body.unwrap_or_default();
+                if let Some(meta) = parse_report_marker(&body) {
+                    let is_current_sha = meta.sha.eq_ignore_ascii_case(head_sha)
+                        || (meta.sha.len() >= 7
+                            && head_sha
+                                .to_ascii_lowercase()
+                                .starts_with(&meta.sha.to_ascii_lowercase()));
+                    reports.push(ParsedTestReport {
+                        author: c.user.login,
+                        avatar_url: c.user.avatar_url,
+                        submitted_at: c.created_at,
+                        html_url: c.html_url,
+                        review_state: "COMMENT".to_string(),
+                        notes_excerpt: extract_notes_excerpt(&body),
+                        metadata: meta,
+                        is_current_sha,
+                    });
                 }
             }
         }

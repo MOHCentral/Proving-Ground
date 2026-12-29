@@ -224,10 +224,10 @@ fn walk_for_file(dir: &Path, names: &[&str], max_depth: usize) -> Option<PathBuf
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_file() {
-            if let Some(file_name) = path.file_name().and_then(|n| n.to_str()) {
-                if names.contains(&file_name) {
-                    return Some(path);
-                }
+            if let Some(file_name) = path.file_name().and_then(|n| n.to_str())
+                && names.contains(&file_name)
+            {
+                return Some(path);
             }
         } else if path.is_dir() {
             subdirs.push(path);

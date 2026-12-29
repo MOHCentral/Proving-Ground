@@ -625,14 +625,14 @@ impl SessionManager {
 
     /// Blocking emergency cleanup invoked on application shutdown.
     pub fn stop_session_blocking(&self) {
-        if let Ok(mut guard) = self.inner.try_lock() {
-            if let Some(mut sess) = guard.take() {
-                for mut client in sess.clients.drain(..) {
-                    let _ = client.start_kill();
-                }
-                if let Some(mut server) = sess.server.take() {
-                    let _ = server.start_kill();
-                }
+        if let Ok(mut guard) = self.inner.try_lock()
+            && let Some(mut sess) = guard.take()
+        {
+            for mut client in sess.clients.drain(..) {
+                let _ = client.start_kill();
+            }
+            if let Some(mut server) = sess.server.take() {
+                let _ = server.start_kill();
             }
         }
     }
@@ -697,10 +697,10 @@ fn spawn_client(
         .spawn()
         .map_err(|err| PgError::Launch(format!("Failed to launch client: {err}")))?;
 
-    if req.start_minimized {
-        if let Some(pid) = child.id() {
-            spawn_minimize_helper(pid);
-        }
+    if req.start_minimized
+        && let Some(pid) = child.id()
+    {
+        spawn_minimize_helper(pid);
     }
 
     let stdout = child.stdout.take();

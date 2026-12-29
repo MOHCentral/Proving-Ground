@@ -311,21 +311,19 @@ pub async fn get_pr_detail(
 
     let key = AppState::build_key(pr_number, &detail.summary.head_sha);
     let mut cached = state.cached_builds.read().await.get(&key).cloned();
-    if cached.is_none() {
-        if let Ok(cache_dir) = settings.resolved_cache_dir() {
-            if let Some((source, binaries)) =
-                check_cached_build(&cache_dir, pr_number, &detail.summary.head_sha)
-            {
-                let info = CachedBuildInfo {
-                    pr_number,
-                    head_sha: detail.summary.head_sha.clone(),
-                    source,
-                    binaries,
-                };
-                state.cached_builds.write().await.insert(key, info.clone());
-                cached = Some(info);
-            }
-        }
+    if cached.is_none()
+        && let Ok(cache_dir) = settings.resolved_cache_dir()
+        && let Some((source, binaries)) =
+            check_cached_build(&cache_dir, pr_number, &detail.summary.head_sha)
+    {
+        let info = CachedBuildInfo {
+            pr_number,
+            head_sha: detail.summary.head_sha.clone(),
+            source,
+            binaries,
+        };
+        state.cached_builds.write().await.insert(key, info.clone());
+        cached = Some(info);
     }
 
     Ok((detail, cached))
