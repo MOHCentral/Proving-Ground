@@ -531,7 +531,7 @@ pub fn spawn_minimize_helper(pid: u32) {
 }
 
 enum Server {
-    Process(Child),
+    Process(Box<Child>),
     Ssh(tokio::task::JoinHandle<()>),
 }
 
@@ -619,7 +619,7 @@ impl ServerPipes {
             stdin: child.stdin.take().map(|pipe| Box::new(pipe) as ServerInput),
             stdout: Box::new(child.stdout.take().expect("piped server stdout")),
             stderr: Box::new(child.stderr.take().expect("piped server stderr")),
-            server: Server::Process(child),
+            server: Server::Process(Box::new(child)),
         })
     }
 }
