@@ -643,6 +643,7 @@ pub struct SessionManager {
     inner: Arc<Mutex<Option<ActiveSession>>>,
     ready_notify: Arc<Notify>,
     starting: Arc<Mutex<()>>,
+    stopping: Arc<Mutex<()>>,
 }
 
 impl SessionManager {
@@ -1093,6 +1094,8 @@ impl SessionManager {
 
     /// Stops all spawned client and server processes cleanly.
     pub async fn stop_session(&self) {
+        // A second stop (including the one before launch) must wait for port release.
+        let _stopping = self.stopping.lock().await;
         let maybe_session = {
             let mut guard = self.inner.lock().await;
             guard.take()
@@ -1112,8 +1115,12 @@ impl SessionManager {
         }
 
         if let Some(mut stdin) = sess.server_stdin.take() {
-            let _ = stdin.write_all(b"quit\n").await;
-            let _ = stdin.flush().await;
+            // Dropping a split duplex writer alone leaves SSH stdin open while logs drain.
+            let _ = tokio::time::timeout(Duration::from_secs(1), async {
+                let _ = stdin.write_all(b"quit\n").await;
+                let _ = stdin.shutdown().await;
+            })
+            .await;
         }
 
         if let Some(mut server) = sess.server.take() {
@@ -1421,6 +1428,65 @@ mod tests {
                 "20"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn stop_closes_ssh_input_and_waits_for_same_port_restart() {
+        use tokio::io::AsyncReadExt;
+        let manager = SessionManager::new();
+        let mut port = 0;
+        for _ in 0..2 {
+            let socket = UdpSocket::bind(("127.0.0.1", port)).unwrap();
+            port = socket.local_addr().unwrap().port();
+            let (local, mut peer) = tokio::io::duplex(128);
+            let (_reader, writer) = tokio::io::split(local);
+            let (closed, eof) = tokio::sync::oneshot::channel();
+            let (release, wait) = tokio::sync::oneshot::channel();
+            let task = tokio::spawn(async move {
+                let mut data = Vec::new();
+                peer.read_to_end(&mut data).await.unwrap();
+                closed.send(data).unwrap();
+                wait.await.unwrap();
+                drop(socket);
+            });
+            let mut request = sample_req();
+            request.remote = Some(crate::remote::RemoteServer {
+                settings: crate::remote::RemoteSettings::default(),
+                repository: "MOHCentral/openmohaa".into(),
+                sha: "1".repeat(40),
+            });
+            *manager.inner.lock().await = Some(ActiveSession {
+                request,
+                port,
+                startup: None,
+                rcon_password: String::new(),
+                on_log: Arc::new(|_| {}),
+                server: Some(Server::Ssh(task)),
+                server_stdin: Some(Box::new(writer)),
+                server_ready: true,
+                clients: vec![],
+            });
+            let other = manager.clone();
+            let stop = tokio::spawn(async move { other.stop_session().await });
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(2), eof)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                b"quit\n"
+            );
+            let next = manager.stop_session();
+            tokio::pin!(next);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), &mut next)
+                    .await
+                    .is_err()
+            );
+            release.send(()).unwrap();
+            next.await;
+            stop.await.unwrap();
+            assert!(!manager.status().await.active);
+        }
     }
 
     #[tokio::test]

@@ -13,7 +13,7 @@ on:
       tag:
         description: "Release tag to create or update"
         required: true
-        default: "v0.1.11"
+        default: "v0.1.12"
         type: string
 
 permissions:
@@ -42,6 +42,10 @@ jobs:
           fi
           cat <<'EOF' > "$RUNNER_TEMP/release-notes.md"
           MOHCentral Proving Ground desktop playtesting workbench for MOHCentral/openmohaa.
+
+          ### What's new in v0.1.12
+          - Restart the same Linux session by entering the one-time SSH password next to **Start remote server + join** and pressing Enter. The app keeps the connection settings and clears the password on launch.
+          - **Stopping** stays visible during shutdown. The next launch waits for the previous server to exit before reusing its port.
 
           ### What's new in v0.1.11
           - **Local client ready** means the desktop build is finished. In Linux SSH mode, fill in any missing connection details, then click **Start remote server + join**. Watch the **Server** tab for Linux progress.

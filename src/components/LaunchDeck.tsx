@@ -43,6 +43,7 @@ interface LaunchDeckProps {
   launchConfig: LaunchConfigState;
   launchError: string | null;
   launching: boolean;
+  stopping: boolean;
   onChangeConfig: (patch: Partial<LaunchConfigState>) => void;
   onDownloadCi: () => void;
   onBuildLocal: () => void;
@@ -75,6 +76,7 @@ export function LaunchDeck({
   launchConfig,
   launchError,
   launching,
+  stopping,
   onChangeConfig,
   onDownloadCi,
   onBuildLocal,
@@ -122,7 +124,7 @@ export function LaunchDeck({
     if (launchConfig.port && (Number(launchConfig.port) < 1 || Number(launchConfig.port) > 65535)) {
       return "Enter a UDP port from 1 to 65535.";
     }
-    if (passwordMode && !password) return "Enter your SSH password for this launch.";
+    if (passwordMode && !password) return "Enter your SSH password for each launch. Press Enter to connect.";
     return "";
   }
   const remoteHint = remoteMode ? remoteLaunchHint() : "";
@@ -132,9 +134,27 @@ export function LaunchDeck({
   const clientReady = remoteMode && !!cachedBuild?.binaries.client_bin;
   const startingRemote = remoteMode && launching && !isSessionForThisPr;
 
+  const launch = () => {
+    onLaunch(passwordMode ? password : undefined);
+    setPassword("");
+  };
+  const passwordField = (
+    <label className="field">
+      <span className="field-label">SSH password</span>
+      <input className="input" type="password" autoComplete="off" value={password}
+        disabled={launching || stopping} placeholder="Required each launch" onChange={(e) => setPassword(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.repeat && clientReady && !remoteHint && !launching) launch();
+        }} />
+    </label>
+  );
+
   let statusChipClass = "chip";
   let statusText = "Build not prepared";
-  if (startup) {
+  if (stopping) {
+    statusChipClass = "chip chip-brass";
+    statusText = "Stopping session";
+  } else if (startup) {
     statusChipClass = "chip chip-brass";
     statusText = buildPercent === null ? startup.stage : `${startup.stage} · ${buildPercent}%`;
   } else if (isSessionForThisPr) {
@@ -185,7 +205,7 @@ export function LaunchDeck({
             </span>
           </div>
           <p className="deck-subtitle" aria-live={startup ? "off" : "polite"}>
-            {startup ? <>
+            {stopping ? "Waiting for shutdown before the next launch." : startup ? <>
               {startup.total > 0 && <>{startup.completed} of {startup.total} steps complete · </>}
               {formatDuration(startup.elapsed_secs)} elapsed · {formatDuration(startup.remaining_secs)} until timeout
             </> : isSessionForThisPr && session.game_host && session.server_ready
@@ -205,7 +225,9 @@ export function LaunchDeck({
         </div>
 
         <div className="deck-actions">
-          {preparing ? (
+          {stopping ? (
+            <button type="button" className="btn" disabled>Stopping…</button>
+          ) : preparing ? (
             <button type="button" className="btn btn-danger" onClick={onCancelPrepare}>
               Cancel
             </button>
@@ -222,15 +244,13 @@ export function LaunchDeck({
             </>
           ) : (
             <>
+              {passwordMode && clientReady && passwordField}
               {cachedBuild && (
                 <button
                   type="button"
                   className="btn btn-primary"
                   disabled={launching || !assetsValid || needsFullBuildForMode || !!remoteHint}
-                  onClick={() => {
-                    onLaunch(passwordMode ? password : undefined);
-                    setPassword("");
-                  }}
+                  onClick={launch}
                 >
                   {launching
                     ? "Starting"
@@ -275,7 +295,7 @@ export function LaunchDeck({
         </div>
       </div>
 
-      {startup && (
+      {!stopping && startup && (
         <div>
           {buildPercent !== null && (
             <div className="progress-track" role="progressbar" aria-label="Linux server build"
@@ -381,7 +401,7 @@ export function LaunchDeck({
             id="launch-mode"
             className="select"
             value={launchConfig.mode}
-            disabled={launching || isSessionForThisPr}
+            disabled={stopping || launching || isSessionForThisPr}
             onChange={(e) => {
               setPassword("");
               const mode = e.target.value as LaunchMode;
@@ -460,7 +480,7 @@ export function LaunchDeck({
       </div>
 
       {remoteMode && (
-        <fieldset className="remote-profile" disabled={launching || isSessionForThisPr}>
+        <fieldset className="remote-profile" disabled={stopping || launching || isSessionForThisPr}>
           <legend>Remote Linux server</legend>
           <div className="remote-fields">
             <label className="field">
@@ -488,11 +508,7 @@ export function LaunchDeck({
                     if (!value.includes("@")) setRemote({ destination: value + "@" + host });
                   }} />
               </label>
-              <label className="field">
-                <span className="field-label">SSH password</span>
-                <input className="input" type="password" autoComplete="off" value={password}
-                  placeholder="For this launch only" onChange={(e) => setPassword(e.target.value)} />
-              </label>
+              {!clientReady && passwordField}
             </> : <label className="field">
               <span className="field-label">SSH destination</span>
               <input className="input mono" value={profile.destination}

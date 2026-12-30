@@ -39,7 +39,7 @@ Choose **Linux server (SSH) + local client** and select an **SSH login** method.
 
 1. Enter the Ubuntu hostname or IP address, non-root username and SSH password. Use the SSH port configured on the server (default `22`). Enter the remote MOHAA folder, for example `/srv/mohaa`.
 2. Click **Start remote server + join**. For a new host, compare the displayed fingerprint with the administrator's copy before clicking **Trust server**. Cancel if they differ. The app checks saved keys on later launches and stops if the key changes.
-3. Enter the password again for each new launch. Proving Ground clears the field when you launch and keeps the password out of saved settings, commands, logs and PR reports.
+3. To restart after **Stop session**, wait for shutdown, enter the SSH password next to **Start remote server + join**, then press Enter or click Start. You can reuse the cached build. Proving Ground clears the field when you launch and keeps the password out of saved settings, commands, logs and PR reports.
 
 Password mode connects directly to the host without a terminal or a local OpenSSH installation. The Ubuntu account must support SSH password authentication. Use **OpenSSH key** for key-only servers, SSH config aliases and jump hosts.
 

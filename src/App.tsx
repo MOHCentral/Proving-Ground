@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   cancelPrepareBuild,
   exportLinuxServer,
@@ -113,6 +113,8 @@ export function App() {
   const [progress, setProgress] = useState<ProgressPayload | null>(null);
   const [prepareError, setPrepareError] = useState<string | null>(null);
   const [linuxArchive, setLinuxArchive] = useState<{ sha: string; path: string } | null>(null);
+  const [stopping, setStopping] = useState(false);
+  const sessionGuard = useRef({ stopping: false });
   const [launching, setLaunching] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
 
@@ -249,9 +251,11 @@ export function App() {
 
     const pollTimer = window.setInterval(() => {
       if (isTauriRuntime()) {
+        const epoch = sessionGuard.current;
+        if (epoch.stopping) return;
         void getSessionStatus()
           .then((snap) => {
-            if (mounted) {
+            if (mounted && epoch === sessionGuard.current) {
               setSession(snap);
             }
           })
@@ -350,6 +354,8 @@ export function App() {
     if (!prDetail) {
       return;
     }
+    const epoch = { stopping: false };
+    sessionGuard.current = epoch;
     setLaunching(true);
     setLaunchError(null);
     try {
@@ -388,27 +394,39 @@ export function App() {
         ssh_port: launchConfig.remote.ssh_port,
         password,
       });
-      setSession(snap);
+      if (epoch === sessionGuard.current) setSession(snap);
     } catch (err) {
-      setLaunchError(err instanceof Error ? err.message : String(err));
+      if (epoch === sessionGuard.current) setLaunchError(err instanceof Error ? err.message : String(err));
     } finally {
       setLaunching(false);
     }
   };
 
   const handleLaunchExtraClient = async () => {
+    const epoch = sessionGuard.current;
     setLaunchError(null);
     try {
       const snap = await launchExtraClient();
-      setSession(snap);
+      if (epoch === sessionGuard.current) setSession(snap);
     } catch (err) {
-      setLaunchError(err instanceof Error ? err.message : String(err));
+      if (epoch === sessionGuard.current) setLaunchError(err instanceof Error ? err.message : String(err));
     }
   };
 
   const handleStopSession = async () => {
-    const snap = await stopTestSession();
-    setSession(snap);
+    // Discard pending polls and launch results while the old session shuts down.
+    if (sessionGuard.current.stopping) return;
+    sessionGuard.current = { stopping: true };
+    setStopping(true);
+    setLaunchError(null);
+    try {
+      setSession(await stopTestSession());
+    } catch (err) {
+      setLaunchError(err instanceof Error ? err.message : String(err));
+    } finally {
+      sessionGuard.current = { stopping: false };
+      setStopping(false);
+    }
   };
 
   const handleSaveSettings = async (next: AppSettings) => {
@@ -610,6 +628,7 @@ export function App() {
                   launchConfig={launchConfig}
                   launchError={launchError}
                   launching={launching}
+                  stopping={stopping}
                   onChangeConfig={(patch) => setLaunchConfig((prev) => ({ ...prev, ...patch }))}
                   onDownloadCi={() => void handlePrepare("ci_artifact")}
                   onBuildLocal={() => void handlePrepare("local_cmake")}
