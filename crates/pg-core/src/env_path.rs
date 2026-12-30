@@ -175,11 +175,13 @@ pub fn extra_tool_dirs() -> Vec<PathBuf> {
             PathBuf::from("/opt/homebrew/sbin"),
             PathBuf::from("/usr/local/bin"),
             PathBuf::from("/usr/local/sbin"),
+            PathBuf::from("/Applications/Docker.app/Contents/Resources/bin"),
             PathBuf::from("/Applications/CMake.app/Contents/bin"),
             PathBuf::from("/Library/Apple/usr/bin"),
         ]);
         if let Ok(home) = std::env::var("HOME") {
             let home_path = PathBuf::from(home);
+            dirs.push(home_path.join(".docker/bin"));
             dirs.push(home_path.join(".local/bin"));
             dirs.push(home_path.join(".cargo/bin"));
         }
@@ -206,6 +208,7 @@ pub fn extra_tool_dirs() -> Vec<PathBuf> {
         dirs.extend(windows_registry_cmake_dirs());
         dirs.extend(windows_vswhere_dirs());
         dirs.extend([
+            PathBuf::from(r"C:\Program Files\Docker\Docker\resources\bin"),
             PathBuf::from(r"C:\Program Files\Git\cmd"),
             PathBuf::from(r"C:\Program Files\Git\bin"),
             PathBuf::from(r"C:\Program Files\Git\mingw64\bin"),

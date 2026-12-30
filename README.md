@@ -15,6 +15,14 @@ chmod +x Proving.Ground_*.AppImage
 
 If FUSE is unavailable, run `./Proving.Ground_*.AppImage --appimage-extract-and-run` instead.
 
+## Exporting a Linux dedicated server
+
+On Windows, macOS or Linux, start Docker Desktop or Docker Engine in Linux container mode. Select a public OpenMoHAA PR you trust, click **Export Linux server**, and choose a destination folder. The export downloads the build tools and PR source inside a temporary Debian container. It checks the full commit SHA before compiling. If the PR changed, refresh it and try again.
+
+Copy the resulting `openmohaa-pr<number>-<commit>-linux-x86_64.tar.gz` to your Linux x86-64 host. Extract it into an empty directory, keep `omohaaded` and `game.so` together, and add your own `main/` game data. Follow the enclosed `README.txt` to test on loopback UDP port 12203. The host needs glibc and libstdc++ compatible with Debian 12. It can run the binaries without Docker or Proving Ground.
+
+The export leaves your local launch configuration and prepared build intact. Use **Build server binaries only** for a server that runs on the same machine as Proving Ground.
+
 ## What it does
 
 - Browse open, closed, or all pull requests from `MOHCentral/openmohaa` (or any configured owner/repo).

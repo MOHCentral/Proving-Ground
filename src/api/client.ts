@@ -128,6 +128,11 @@ export async function preparePrBuild(input: {
   return invoke<CachedBuildInfo>("prepare_pr_build", { input });
 }
 
+export async function exportLinuxServer(prNumber: number, headSha: string): Promise<string | null> {
+  requireTauri();
+  return invoke<string | null>("export_linux_server", { prNumber, headSha });
+}
+
 export async function cancelPrepareBuild(): Promise<void> {
   requireTauri();
   return invoke<void>("cancel_prepare_build");

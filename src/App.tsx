@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   cancelPrepareBuild,
+  exportLinuxServer,
   getAppBootstrap,
   getPrDetail,
   getSessionStatus,
@@ -110,6 +111,7 @@ export function App() {
   const [preparing, setPreparing] = useState(false);
   const [progress, setProgress] = useState<ProgressPayload | null>(null);
   const [prepareError, setPrepareError] = useState<string | null>(null);
+  const [linuxArchive, setLinuxArchive] = useState<{ sha: string; path: string } | null>(null);
   const [launching, setLaunching] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
 
@@ -310,6 +312,28 @@ export function App() {
       if (info.binaries.client_bin === null) {
         setLaunchConfig((prev) => ({ ...prev, mode: "server_only" }));
       }
+    } catch (err) {
+      setPrepareError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPreparing(false);
+    }
+  };
+
+  const handleLinuxExport = async () => {
+    if (!prDetail || preparing) return;
+    const { number, head_sha } = prDetail.summary;
+    setPreparing(true);
+    setPrepareError(null);
+    setLinuxArchive(null);
+    setProgress({
+      pr_number: number,
+      stage: "linux_export",
+      message: `PR #${number} · Starting Linux server export with Docker…`,
+      percent: 5,
+    });
+    try {
+      const path = await exportLinuxServer(number, head_sha);
+      if (path) setLinuxArchive({ sha: head_sha, path });
     } catch (err) {
       setPrepareError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -564,6 +588,8 @@ export function App() {
                   onChangeConfig={(patch) => setLaunchConfig((prev) => ({ ...prev, ...patch }))}
                   onDownloadCi={() => void handlePrepare("ci_artifact")}
                   onBuildLocal={() => void handlePrepare("local_cmake")}
+                  onExportLinux={() => void handleLinuxExport()}
+                  linuxArchive={linuxArchive?.sha === prDetail.summary.head_sha ? linuxArchive.path : null}
                   onCancelPrepare={() => void cancelPrepareBuild()}
                   onLaunch={() => void handleLaunch()}
                   onLaunchExtraClient={() => void handleLaunchExtraClient()}

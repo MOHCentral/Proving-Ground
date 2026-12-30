@@ -26,6 +26,7 @@ use pg_core::review_format::{TestReportMetadata, TestVerdict, format_report_mark
 use pg_core::runner::{LaunchMode, LaunchRequest, LogEvent, SessionManager, SessionSnapshot};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_dialog::DialogExt;
 use tokio::sync::RwLock;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -333,6 +334,96 @@ pub async fn get_pr_detail(
     Ok((detail, cached))
 }
 
+async fn begin_build(state: &AppState) -> Result<Arc<AtomicBool>, String> {
+    let mut active = state.build_cancel.write().await;
+    if active.is_some() {
+        return Err("A build or export is already running.".into());
+    }
+    let flag = Arc::new(AtomicBool::new(false));
+    *active = Some(flag.clone());
+    Ok(flag)
+}
+
+fn linux_build_percent(line: &str) -> Option<f64> {
+    match line {
+        "Installing Linux build tools..." => return Some(10.0),
+        "Compiling Linux x86-64 server..." => return Some(25.0),
+        "Packaging server binaries..." => return Some(95.0),
+        _ => {}
+    }
+    let (progress, _) = line.strip_prefix('[')?.split_once(']')?;
+    let (done, total) = progress.split_once('/')?;
+    let done = done.parse::<u32>().ok()?;
+    let total = total.parse::<u32>().ok()?;
+    (total > 0 && done <= total).then(|| 25.0 + 65.0 * f64::from(done) / f64::from(total))
+}
+
+#[tauri::command]
+pub async fn export_linux_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pr_number: u64,
+    head_sha: String,
+) -> Result<Option<PathBuf>, String> {
+    let Some(folder) = app
+        .dialog()
+        .file()
+        .set_title("Choose a folder for the Linux x86-64 server archive")
+        .blocking_pick_folder()
+    else {
+        return Ok(None);
+    };
+    let folder = folder.into_path().map_err(|e| e.to_string())?;
+    let settings = state.settings.read().await.clone();
+    let repo = format!("{}/{}", settings.repo_owner, settings.repo_name);
+    let cancel = begin_build(&state).await?;
+    // A single PR can generate tens of thousands of compiler warning lines.
+    let mut compiling = false;
+    let result = pg_core::linux_export::export_linux_server(
+        &repo,
+        pr_number,
+        &head_sha,
+        &folder,
+        &cancel,
+        |line| {
+            let percent = linux_build_percent(line);
+            if line == "Compiling Linux x86-64 server..." {
+                compiling = true;
+            }
+            if compiling
+                && percent.is_none()
+                && !line.contains("error")
+                && !line.starts_with("FAILED")
+                && !line.contains("undefined reference")
+            {
+                return;
+            }
+            emit_log(
+                &app,
+                LogEvent {
+                    source: "build".into(),
+                    stream: "stderr".into(),
+                    line: line.to_string(),
+                },
+            );
+            if percent.is_some() {
+                emit_progress(
+                    &app,
+                    ProgressPayload {
+                        pr_number,
+                        stage: "linux_export".into(),
+                        message: format!("PR #{pr_number} · {line}"),
+                        percent,
+                    },
+                );
+            }
+        },
+    )
+    .await;
+    *state.build_cancel.write().await = None;
+    result.map(Some).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn prepare_pr_build(
     app: AppHandle,
@@ -347,18 +438,12 @@ pub async fn prepare_pr_build(
         &input.head_sha
     };
 
-    let cancel_flag = Arc::new(AtomicBool::new(false));
-    {
-        let mut active = state.build_cancel.write().await;
-        if let Some(prev) = active.replace(cancel_flag.clone()) {
-            prev.store(true, Ordering::Relaxed);
-        }
+    if input.source == "ci_artifact" && input.artifact_url.is_none() {
+        return Err("No CI artifact URL provided for this PR.".into());
     }
-
+    let cancel_flag = begin_build(&state).await?;
     let result = if input.source == "ci_artifact" {
-        let Some(url) = input.artifact_url.as_deref() else {
-            return Err("No CI artifact URL provided for this PR.".into());
-        };
+        let url = input.artifact_url.as_deref().unwrap_or_default();
         prepare_ci_artifact(&app, &state, input.pr_number, short_sha, url, &cache_dir).await
     } else {
         prepare_local_build(

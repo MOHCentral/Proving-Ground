@@ -54,6 +54,7 @@ pub fn run() {
             commands::list_prs,
             commands::get_pr_detail,
             commands::prepare_pr_build,
+            commands::export_linux_server,
             commands::cancel_prepare_build,
             commands::clear_pr_cache,
             commands::start_test_session,

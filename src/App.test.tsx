@@ -140,6 +140,8 @@ describe("Proving Ground App click-through", () => {
           return [samplePr, draftPr];
         case "get_pr_detail":
           return [sampleDetail, null];
+        case "export_linux_server":
+          return "/exports/openmohaa-pr278-32b1acea-linux-x86_64.tar.gz";
         case "save_settings":
           return sampleBootstrap.assets;
         case "get_session_status":
@@ -279,6 +281,20 @@ describe("Proving Ground App click-through", () => {
 
     expect(errorSpy).not.toHaveBeenCalled();
     errorSpy.mockRestore();
+  });
+
+  it("exports the exact PR revision without creating a local launch target", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: /#278/i }));
+    await user.click(await screen.findByRole("button", { name: "Export Linux server" }));
+    expect(mockInvoke).toHaveBeenCalledWith("export_linux_server", {
+      prNumber: 278, headSha: samplePr.head_sha,
+    });
+    expect(await screen.findByText(/Linux server saved to .*32b1acea-linux-x86_64/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Launch mode/i)).toHaveValue("server_and_client");
+    expect(screen.queryByRole("button", { name: /^Start server/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Build locally" })).toBeEnabled();
   });
 
   it("supports building server binaries only and blocks client launch on server-only builds", async () => {

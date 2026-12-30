@@ -43,6 +43,8 @@ interface LaunchDeckProps {
   onChangeConfig: (patch: Partial<LaunchConfigState>) => void;
   onDownloadCi: () => void;
   onBuildLocal: () => void;
+  onExportLinux: () => void;
+  linuxArchive: string | null;
   onCancelPrepare: () => void;
   onLaunch: () => void;
   onLaunchExtraClient: () => void;
@@ -68,6 +70,8 @@ export function LaunchDeck({
   onChangeConfig,
   onDownloadCi,
   onBuildLocal,
+  onExportLinux,
+  linuxArchive,
   onCancelPrepare,
   onLaunch,
   onLaunchExtraClient,
@@ -89,7 +93,9 @@ export function LaunchDeck({
       : "Session starting";
   } else if (preparing) {
     statusChipClass = "chip chip-brass";
-    statusText = progress?.stage === "local_cmake" ? "Building locally" : "Downloading CI build";
+    statusText = progress?.stage === "linux_export"
+      ? "Exporting Linux server"
+      : progress?.stage === "local_cmake" ? "Building locally" : "Downloading CI build";
   } else if (cachedBuild) {
     statusChipClass = "chip chip-ok";
     statusText =
@@ -209,6 +215,12 @@ export function LaunchDeck({
               style={{ width: `${Math.max(4, Math.min(100, progress?.percent ?? 15))}%` }}
             />
           </div>
+        </div>
+      )}
+
+      {linuxArchive && (
+        <div className="notice notice-ok" role="status">
+          <span style={{ overflowWrap: "anywhere" }}>Linux server saved to {linuxArchive}</span>
         </div>
       )}
 
@@ -382,6 +394,12 @@ export function LaunchDeck({
           />
           <span>Build server binaries only (skip client)</span>
         </label>
+      </div>
+      <div className="deck-flags">
+        <button type="button" className="btn btn-sm" disabled={preparing} onClick={onExportLinux}>
+          Export Linux server
+        </button>
+        <span>Linux x86-64 · .tar.gz · Requires Docker with Linux containers. Game data excluded.</span>
       </div>
     </section>
   );

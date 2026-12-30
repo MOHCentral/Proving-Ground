@@ -9,7 +9,7 @@ on:
       tag:
         description: "Release tag to create or update"
         required: true
-        default: "v0.1.5"
+        default: "v0.1.6"
         type: string
 
 permissions:
@@ -38,6 +38,10 @@ jobs:
           fi
           cat <<'EOF' > "$RUNNER_TEMP/release-notes.md"
           MOHCentral Proving Ground desktop playtesting workbench for MOHCentral/openmohaa.
+
+          ### What's new in v0.1.6
+          - Select a public OpenMoHAA PR and click **Export Linux server** on Windows, macOS or Linux. Choose a folder to save the Linux x86-64 server and game module as a `.tar.gz` archive. The export requires Docker running Linux containers and an internet connection.
+          - Extract the archive on the Linux host and supply your own game data in `main/`. See the included README for a local test command. The target server does not need Docker.
 
           ### What's new in v0.1.5
           - Set the default dedicated server UDP port to `12203` (falls back to an available ephemeral port if `12203` is already in use).
