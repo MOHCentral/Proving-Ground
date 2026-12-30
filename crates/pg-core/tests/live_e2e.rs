@@ -86,6 +86,7 @@ async fn live_openmohaa_server_and_client_minimized_no_sound() {
 
     let manager = SessionManager::new();
     let req = LaunchRequest {
+        remote: None,
         pr_number: 999,
         binaries,
         assets_dir,
@@ -286,6 +287,7 @@ async fn live_local_server_only_build_pr_289() {
 
         let manager = SessionManager::new();
         let launch = LaunchRequest {
+            remote: None,
             pr_number: 289,
             binaries: bins,
             assets_dir,
@@ -359,6 +361,7 @@ async fn live_openmohaa_rcon_console_command() {
     let sandbox = tempdir().expect("sandbox tempdir");
     let manager = SessionManager::new();
     let req = LaunchRequest {
+        remote: None,
         pr_number: 289,
         binaries,
         assets_dir,
@@ -418,5 +421,89 @@ async fn live_openmohaa_rcon_console_command() {
     assert!(
         !manager.status().await.active,
         "session should stop cleanly"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured Linux SSH test host and matching local game client"]
+async fn live_remote_client() {
+    use pg_core::remote::{RemoteServer, RemoteSettings};
+    let read = |key| std::env::var(key).expect(key);
+    let client = PathBuf::from(read("PG_SSH_TEST_CLIENT"));
+    let dir = client.parent().unwrap().to_path_buf();
+    let sandbox = tempdir().unwrap();
+    let manager = SessionManager::new();
+    let req = LaunchRequest {
+        remote: Some(RemoteServer {
+            settings: RemoteSettings {
+                destination: read("PG_SSH_TEST_TARGET"),
+                game_host: read("PG_SSH_TEST_HOST"),
+                assets_dir: read("PG_SSH_TEST_ASSETS"),
+                ssh_port: None,
+            },
+            repository: "MOHCentral/openmohaa".into(),
+            sha: read("PG_SSH_TEST_SHA"),
+        }),
+        pr_number: read("PG_SSH_TEST_PR").parse().unwrap(),
+        binaries: pg_core::artifacts::LocatedBinaries {
+            server_bin: dir.join("no-local-server"),
+            client_bin: Some(client),
+            lib_dir: dir.clone(),
+            root_dir: dir,
+        },
+        assets_dir: read("PG_SSH_TEST_LOCAL_ASSETS").into(),
+        sandbox_dir: sandbox.path().to_path_buf(),
+        target_game: TargetGame::Base,
+        mode: LaunchMode::RemoteServerAndClient,
+        map: "dm/mohdm1".into(),
+        gametype: 1,
+        port: Some(read("PG_SSH_TEST_PORT").parse().unwrap()),
+        player_name: "PG_RemoteTest".into(),
+        no_sound: true,
+        start_minimized: true,
+        extra_server_cvars: String::new(),
+        extra_client_cvars: String::new(),
+    };
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let output = logs.clone();
+    let snap = manager
+        .start_session(req, move |ev| {
+            eprintln!("[{}] {}", ev.source, ev.line);
+            if ev.source == "server" {
+                output.lock().unwrap().push(ev.line);
+            }
+        })
+        .await
+        .unwrap();
+    let entered = || {
+        logs.lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("PG_RemoteTest has entered the battle"))
+    };
+    for _ in 0..120 {
+        if entered() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let status = manager.send_server_command("status").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    manager.stop_session().await;
+    assert!(!manager.status().await.active);
+    assert!(snap.server_ready && snap.client_count == 1);
+    status.unwrap();
+    assert!(
+        logs.lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("map: dm/mohdm1"))
+    );
+    assert!(entered());
+    assert!(
+        logs.lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("Server Shutdown (Server quit)"))
     );
 }

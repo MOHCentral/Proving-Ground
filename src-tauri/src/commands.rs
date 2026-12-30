@@ -734,6 +734,13 @@ pub async fn start_test_session(
         .join(format!("pr-{}-{short_sha}", input.pr_number));
 
     let req = LaunchRequest {
+        remote: (input.mode == LaunchMode::RemoteServerAndClient).then(|| {
+            pg_core::remote::RemoteServer {
+                settings: settings.remote,
+                repository: format!("{}/{}", settings.repo_owner, settings.repo_name),
+                sha: input.head_sha.clone(),
+            }
+        }),
         pr_number: input.pr_number,
         binaries: cached.binaries,
         assets_dir,

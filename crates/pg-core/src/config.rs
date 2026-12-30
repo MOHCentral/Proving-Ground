@@ -63,6 +63,7 @@ impl TargetGame {
 #[serde(default)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct AppSettings {
+    pub remote: crate::remote::RemoteSettings,
     pub repo_owner: String,
     pub repo_name: String,
     pub mohaa_assets_dir: String,
@@ -83,6 +84,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            remote: crate::remote::RemoteSettings::default(),
             repo_owner: DEFAULT_REPO_OWNER.to_string(),
             repo_name: DEFAULT_REPO_NAME.to_string(),
             mohaa_assets_dir: String::new(),

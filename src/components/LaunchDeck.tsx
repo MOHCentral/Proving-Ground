@@ -10,11 +10,13 @@ import {
   type CiStatus,
   type LaunchMode,
   type ProgressPayload,
+  type RemoteSettings,
   type SessionSnapshot,
   type TargetGame,
 } from "../types";
 
 export interface LaunchConfigState {
+  remote: RemoteSettings;
   targetGame: TargetGame;
   mode: LaunchMode;
   buildTarget: BuildTarget;
@@ -51,6 +53,7 @@ interface LaunchDeckProps {
   onStopSession: () => void;
   onOpenAuth: () => void;
   onOpenSettings: () => void;
+  onRemoteHelp: () => void;
 }
 
 export function LaunchDeck({
@@ -78,9 +81,20 @@ export function LaunchDeck({
   onStopSession,
   onOpenAuth,
   onOpenSettings,
+  onRemoteHelp,
 }: LaunchDeckProps) {
   const isSessionForThisPr = session.active && session.pr_number === prNumber;
   const matchingArtifact = ci.matching_artifact;
+  const remoteMode = launchConfig.mode === "remote_server_and_client";
+  const profile = launchConfig.remote;
+  const setRemote = (patch: Partial<RemoteSettings>) =>
+    onChangeConfig({ remote: { ...profile, ...patch } });
+  const invalidRemote = remoteMode && (
+    !/^[a-z0-9_.][a-z0-9_.-]*(@[a-z0-9_.][a-z0-9_.-]*)?$/i.test(profile.destination.trim()) ||
+    (profile.game_host.trim() !== "" && !/^[a-z0-9_.][a-z0-9_.-]*$/i.test(profile.game_host.trim())) ||
+    !profile.assets_dir.trim().startsWith("/") ||
+    (profile.ssh_port !== null && (profile.ssh_port < 1 || profile.ssh_port > 65535)) ||
+    (launchConfig.port !== "" && (Number(launchConfig.port) < 1 || Number(launchConfig.port) > 65535)));
   const isServerOnlyBuild = cachedBuild !== null && cachedBuild.binaries.client_bin === null;
   const needsFullBuildForMode = isServerOnlyBuild && launchConfig.mode !== "server_only";
 
@@ -89,8 +103,8 @@ export function LaunchDeck({
   if (isSessionForThisPr) {
     statusChipClass = "chip chip-ok";
     statusText = session.server_ready
-      ? `Running on 127.0.0.1:${session.port ?? ""}`
-      : "Session starting";
+      ? `Running on ${session.game_host ?? "127.0.0.1"}:${session.port ?? ""}`
+      : session.game_host ? (session.server_running ? "Preparing Linux server over SSH" : "SSH session ended") : "Session starting";
   } else if (preparing) {
     statusChipClass = "chip chip-brass";
     statusText = progress?.stage === "linux_export"
@@ -130,6 +144,8 @@ export function LaunchDeck({
           <p className="deck-subtitle">
             {preparing && progress
               ? progress.message
+              : remoteMode && !cachedBuild
+                ? "Prepare the local client with Build locally or a full CI download, then start the remote server."
               : cachedBuild
                 ? `Isolated sandbox for PR #${prNumber} (${formatShortSha(headSha)}). Your main game config stays untouched.`
                 : ci.message}
@@ -143,7 +159,7 @@ export function LaunchDeck({
             </button>
           ) : isSessionForThisPr ? (
             <>
-              {session.server_running && !isServerOnlyBuild && (
+              {session.server_running && session.server_ready && !isServerOnlyBuild && (
                 <button type="button" className="btn" onClick={onLaunchExtraClient}>
                   Launch 2nd client
                 </button>
@@ -158,11 +174,13 @@ export function LaunchDeck({
                 <button
                   type="button"
                   className="btn btn-primary"
-                  disabled={launching || !assetsValid || needsFullBuildForMode}
+                  disabled={launching || !assetsValid || needsFullBuildForMode || invalidRemote}
                   onClick={onLaunch}
                 >
                   {launching
                     ? "Starting"
+                    : remoteMode
+                      ? "Start remote server + join"
                     : launchConfig.mode === "server_and_client"
                       ? "Start server + client"
                       : launchConfig.mode === "server_only"
@@ -227,8 +245,8 @@ export function LaunchDeck({
       {needsFullBuildForMode && (
         <div className="notice notice-warn" role="status">
           <span>
-            Prepared build is server-only. Switch Launch mode to Server only, or uncheck
-            &apos;Build server binaries only&apos; and rebuild.
+            {remoteMode ? "Build the local client or download a full CI build before joining the remote server."
+              : "Prepared build is server-only. Switch to Server only or rebuild with the client."}
           </span>
         </div>
       )}
@@ -288,7 +306,12 @@ export function LaunchDeck({
             id="launch-mode"
             className="select"
             value={launchConfig.mode}
-            onChange={(e) => onChangeConfig({ mode: e.target.value as LaunchMode })}
+            disabled={launching || isSessionForThisPr}
+            onChange={(e) => {
+              const mode = e.target.value as LaunchMode;
+              onChangeConfig(mode === "remote_server_and_client"
+                ? { mode, buildTarget: "server_and_client" } : { mode });
+            }}
           >
             {LAUNCH_MODE_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -360,6 +383,44 @@ export function LaunchDeck({
         </div>
       </div>
 
+      {remoteMode && (
+        <fieldset className="remote-profile" disabled={launching || isSessionForThisPr}>
+          <legend>Remote Linux server</legend>
+          <div className="remote-fields">
+            <label className="field">
+              <span className="field-label">SSH destination</span>
+              <input className="input mono" value={profile.destination}
+                placeholder="tester@ubuntu or SSH alias"
+                onChange={(e) => setRemote({ destination: e.target.value })} />
+            </label>
+            <label className="field">
+              <span className="field-label">SSH port</span>
+              <input className="input mono" inputMode="numeric" placeholder="SSH config"
+                value={profile.ssh_port ?? ""}
+                onChange={(e) => {
+                  const value = e.target.value.replace(/[^0-9]/g, "");
+                  setRemote({ ssh_port: value ? Number(value) : null });
+                }} />
+            </label>
+            <label className="field">
+              <span className="field-label">Remote MOHAA folder</span>
+              <input className="input mono" placeholder="/srv/mohaa" value={profile.assets_dir}
+                onChange={(e) => setRemote({ assets_dir: e.target.value })} />
+            </label>
+            <label className="field">
+              <span className="field-label">Game address (optional)</span>
+              <input className="input mono" placeholder="Same as SSH host" value={profile.game_host}
+                onChange={(e) => setRemote({ game_host: e.target.value })} />
+            </label>
+          </div>
+          <p>Use a trusted public PR and a non-root test account with SSH key access. The remote folder must
+            contain main/. The client connects directly over UDP. For an SSH alias, enter the reachable game address.</p>
+          <p>Connection settings are saved on launch. Server logs and commands use SSH. Local server arguments stay local.{" "}
+            <button type="button" className="btn btn-sm" onClick={onRemoteHelp}>Ubuntu setup</button>
+          </p>
+        </fieldset>
+      )}
+
       <div className="deck-flags">
         <label className="checkbox-label">
           <input
@@ -377,7 +438,7 @@ export function LaunchDeck({
           />
           <span>Start minimized (windowed, no grab, auto-hide)</span>
         </label>
-        <label className="checkbox-label">
+        {!remoteMode && <label className="checkbox-label">
           <input
             type="checkbox"
             checked={launchConfig.buildTarget === "server_only"}
@@ -393,7 +454,7 @@ export function LaunchDeck({
             }}
           />
           <span>Build server binaries only (skip client)</span>
-        </label>
+        </label>}
       </div>
       <div className="deck-flags">
         <button type="button" className="btn btn-sm" disabled={preparing} onClick={onExportLinux}>

@@ -46,6 +46,7 @@ import {
 } from "./types";
 
 const DEFAULT_SETTINGS: AppSettings = {
+  remote: { destination: "", ssh_port: null, game_host: "", assets_dir: "" },
   repo_owner: "MOHCentral",
   repo_name: "openmohaa",
   mohaa_assets_dir: "",
@@ -116,11 +117,13 @@ export function App() {
   const [launchError, setLaunchError] = useState<string | null>(null);
 
   const [logs, setLogs] = useState<LogEvent[]>([]);
+  const [hasRemoteLogs, setHasRemoteLogs] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
 
   const [launchConfig, setLaunchConfig] = useState<LaunchConfigState>({
+    remote: DEFAULT_SETTINGS.remote,
     targetGame: "base",
     mode: "server_and_client",
     buildTarget: "server_and_client",
@@ -174,7 +177,7 @@ export function App() {
       setPrDetail(detail);
       setCachedBuild(cached);
       if (cached && cached.binaries.client_bin === null) {
-        setLaunchConfig((prev) => ({ ...prev, mode: "server_only" }));
+        setLaunchConfig((prev) => prev.mode === "remote_server_and_client" ? prev : { ...prev, mode: "server_only" });
       }
     } catch (err) {
       setDetailError(err instanceof Error ? err.message : String(err));
@@ -211,6 +214,7 @@ export function App() {
         setOauthConfigured(boot.oauth_client_id_configured);
         setLaunchConfig((prev) => ({
           ...prev,
+          remote: boot.settings.remote,
           targetGame: boot.settings.default_target_game,
           buildTarget: boot.settings.default_server_only_build ? "server_only" : "server_and_client",
           map: boot.settings.default_map || prev.map,
@@ -310,7 +314,7 @@ export function App() {
       });
       setCachedBuild(info);
       if (info.binaries.client_bin === null) {
-        setLaunchConfig((prev) => ({ ...prev, mode: "server_only" }));
+        setLaunchConfig((prev) => prev.mode === "remote_server_and_client" ? prev : { ...prev, mode: "server_only" });
       }
     } catch (err) {
       setPrepareError(err instanceof Error ? err.message : String(err));
@@ -349,6 +353,21 @@ export function App() {
     setLaunchError(null);
     try {
       const parsedPort = launchConfig.port.trim() ? Number(launchConfig.port.trim()) : null;
+      if (launchConfig.mode === "remote_server_and_client") {
+        const profile = launchConfig.remote;
+        const next = {
+          ...settings,
+          remote: {
+            ...profile,
+            destination: profile.destination.trim(),
+            game_host: profile.game_host.trim(),
+            assets_dir: profile.assets_dir.trim(),
+          },
+        };
+        await saveSettings(next);
+        setSettings(next);
+        setHasRemoteLogs(true);
+      }
       const snap = await startTestSession({
         pr_number: prDetail.summary.number,
         head_sha: prDetail.summary.head_sha,
@@ -423,7 +442,7 @@ export function App() {
       launchConfig.targetGame;
     const modeLabel =
       LAUNCH_MODE_OPTIONS.find((m) => m.value === launchConfig.mode)?.label ?? launchConfig.mode;
-    const logExcerpt = input.includeLogExcerpt
+    const logExcerpt = input.includeLogExcerpt && !hasRemoteLogs
       ? logs
           .slice(-40)
           .map((l) => `[${l.source}] ${l.line}`)
@@ -588,6 +607,7 @@ export function App() {
                   onChangeConfig={(patch) => setLaunchConfig((prev) => ({ ...prev, ...patch }))}
                   onDownloadCi={() => void handlePrepare("ci_artifact")}
                   onBuildLocal={() => void handlePrepare("local_cmake")}
+                  onRemoteHelp={() => void openExternalUrl("https://github.com/MOHCentral/Proving-Ground#remote-testing-over-ssh")}
                   onExportLinux={() => void handleLinuxExport()}
                   linuxArchive={linuxArchive?.sha === prDetail.summary.head_sha ? linuxArchive.path : null}
                   onCancelPrepare={() => void cancelPrepareBuild()}
@@ -606,6 +626,7 @@ export function App() {
                   launchConfig={launchConfig}
                   activeTab={activeTab}
                   onChangeTab={setActiveTab}
+                  hasRemoteLogs={hasRemoteLogs}
                   onSubmitReport={handleSubmitReport}
                   onOpenAuth={() => setAuthModalOpen(true)}
                 />
@@ -615,8 +636,11 @@ export function App() {
 
           <ConsoleDrawer
             logs={logs}
-            serverRunning={session.server_running}
-            onClearLogs={() => setLogs([])}
+            serverRunning={session.server_running && (!session.game_host || session.server_ready)}
+            onClearLogs={() => {
+              setLogs([]);
+              if (!session.active && !launching) setHasRemoteLogs(false);
+            }}
             onSendCommand={sendServerCommand}
           />
         </div>

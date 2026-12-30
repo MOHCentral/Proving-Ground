@@ -1055,3 +1055,29 @@
     padding: 16px;
   }
 }
+
+.remote-profile {
+  min-width: 0;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+
+.remote-profile legend {
+  padding: 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.remote-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
+  gap: 10px 12px;
+}
+
+.remote-profile p {
+  margin: 7px 0 0;
+  font-size: 12px;
+  color: var(--dim);
+}

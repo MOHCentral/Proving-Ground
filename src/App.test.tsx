@@ -70,6 +70,7 @@ const sampleDetail: PrDetail = {
 
 const sampleBootstrap: BootstrapPayload = {
   settings: {
+    remote: { destination: "", ssh_port: null, assets_dir: "", game_host: "" },
     repo_owner: "MOHCentral",
     repo_name: "openmohaa",
     mohaa_assets_dir: "/games/mohaa",
@@ -281,6 +282,44 @@ describe("Proving Ground App click-through", () => {
 
     expect(errorSpy).not.toHaveBeenCalled();
     errorSpy.mockRestore();
+  });
+
+  it("configures SSH separately from the game address and joins with the local client", async () => {
+    const user = userEvent.setup();
+    const previous = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_pr_detail") return [sampleDetail, {
+        pr_number: samplePr.number, head_sha: samplePr.head_sha, source: "local_cmake",
+        binaries: { client_bin: "openmohaa", server_bin: "omohaaded" },
+      }];
+      if (cmd === "start_test_session") return {
+        ...sampleBootstrap.session, active: true, server_ready: true, server_running: true,
+        game_host: "game.example.org", port: 12203, pr_number: samplePr.number,
+        mode: "remote_server_and_client", client_count: 1,
+      };
+      return previous(cmd);
+    });
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: /#278/i }));
+    await user.selectOptions(await screen.findByLabelText("Launch mode"), "remote_server_and_client");
+    const start = screen.getByRole("button", { name: "Start remote server + join" });
+    expect(start).toBeDisabled();
+    await user.type(screen.getByLabelText("SSH destination"), "qa@ubuntu");
+    await user.type(screen.getByLabelText("SSH port"), "2222");
+    await user.type(screen.getByLabelText("Remote MOHAA folder"), "/srv/mohaa");
+    await user.type(screen.getByLabelText(/Game address/), "game.example.org");
+    await user.click(start);
+    expect(mockInvoke).toHaveBeenCalledWith("save_settings", {
+      settings: expect.objectContaining({ remote: {
+        destination: "qa@ubuntu", ssh_port: 2222, assets_dir: "/srv/mohaa", game_host: "game.example.org",
+      }}),
+    });
+    expect(mockInvoke).toHaveBeenCalledWith("start_test_session", {
+      input: expect.objectContaining({ pr_number: 278, head_sha: samplePr.head_sha,
+        mode: "remote_server_and_client", port: 12203 }),
+    });
+    expect(await screen.findByText("Running on game.example.org:12203")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop session" })).toBeEnabled();
   });
 
   it("exports the exact PR revision without creating a local launch target", async () => {

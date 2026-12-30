@@ -25,6 +25,7 @@ interface PrDetailPanelProps {
   launchConfig: LaunchConfigState;
   activeTab: DetailTab;
   onChangeTab: (tab: DetailTab) => void;
+  hasRemoteLogs: boolean;
   onSubmitReport: (input: {
     verdict: TestVerdict;
     notes: string;
@@ -41,6 +42,7 @@ export function PrDetailPanel({
   launchConfig,
   activeTab,
   onChangeTab,
+  hasRemoteLogs,
   onSubmitReport,
   onOpenAuth,
 }: PrDetailPanelProps) {
@@ -355,14 +357,18 @@ export function PrDetailPanel({
               />
             </div>
 
-            <label className="checkbox-label">
-              <input
-                type="checkbox"
-                checked={includeLog}
-                onChange={(e) => setIncludeLog(e.target.checked)}
-              />
-              <span>Include last 40 console log lines in a collapsible details block</span>
-            </label>
+            {hasRemoteLogs ? (
+              <p>Remote console logs stay local because they can include SSH and server details.</p>
+            ) : (
+              <label className="checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={includeLog}
+                  onChange={(e) => setIncludeLog(e.target.checked)}
+                />
+                <span>Include last 40 console log lines in a collapsible details block</span>
+              </label>
+            )}
 
             {submitError && (
               <div className="notice notice-bad" role="alert">

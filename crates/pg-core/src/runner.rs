@@ -10,10 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-#[cfg(not(windows))]
 use tokio::io::AsyncWriteExt;
 use tokio::io::{AsyncBufReadExt, BufReader};
-#[cfg(not(windows))]
 use tokio::process::ChildStdin;
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, Notify};
@@ -27,6 +25,7 @@ use crate::error::{PgError, PgResult};
 pub enum LaunchMode {
     #[default]
     ServerAndClient,
+    RemoteServerAndClient,
     ServerOnly,
     ClientOnly,
 }
@@ -35,6 +34,7 @@ impl LaunchMode {
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
+            Self::RemoteServerAndClient => "Linux server over SSH + local client",
             Self::ServerAndClient => "Server + Client",
             Self::ServerOnly => "Server only",
             Self::ClientOnly => "Client only",
@@ -45,6 +45,7 @@ impl LaunchMode {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct LaunchRequest {
+    pub remote: Option<crate::remote::RemoteServer>,
     pub pr_number: u64,
     pub binaries: LocatedBinaries,
     pub assets_dir: PathBuf,
@@ -64,6 +65,7 @@ pub struct LaunchRequest {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct SessionSnapshot {
+    pub game_host: Option<String>,
     pub active: bool,
     pub pr_number: Option<u64>,
     pub port: Option<u16>,
@@ -392,7 +394,11 @@ pub fn build_client_args(
     args.extend(split_args(&req.extra_client_cvars));
 
     if let Some(port) = connect_port {
-        args.extend(["+connect".into(), format!("127.0.0.1:{port}")]);
+        let host = req
+            .remote
+            .as_ref()
+            .map_or("127.0.0.1", crate::remote::RemoteServer::game_host);
+        args.extend(["+connect".into(), format!("{host}:{port}")]);
     }
 
     args
@@ -530,7 +536,6 @@ struct ActiveSession {
     rcon_password: String,
     on_log: Arc<dyn Fn(LogEvent) + Send + Sync>,
     server: Option<Child>,
-    #[cfg(not(windows))]
     server_stdin: Option<ChildStdin>,
     server_ready: bool,
     clients: Vec<Child>,
@@ -540,6 +545,7 @@ struct ActiveSession {
 pub struct SessionManager {
     inner: Arc<Mutex<Option<ActiveSession>>>,
     ready_notify: Arc<Notify>,
+    starting: Arc<Mutex<()>>,
 }
 
 impl SessionManager {
@@ -563,10 +569,7 @@ impl SessionManager {
                 server_pid = child.id();
             } else {
                 sess.server = None;
-                #[cfg(not(windows))]
-                {
-                    sess.server_stdin = None;
-                }
+                sess.server_stdin = None;
                 sess.server_ready = false;
             }
         }
@@ -591,6 +594,11 @@ impl SessionManager {
 
         SessionSnapshot {
             active,
+            game_host: sess
+                .request
+                .remote
+                .as_ref()
+                .map(|r| r.game_host().to_string()),
             pr_number: Some(sess.request.pr_number),
             port: Some(sess.port),
             map: Some(sess.request.map.clone()),
@@ -614,9 +622,26 @@ impl SessionManager {
     where
         F: Fn(LogEvent) + Send + Sync + 'static,
     {
+        let _starting = self
+            .starting
+            .try_lock()
+            .map_err(|_| PgError::Launch("A session is starting.".into()))?;
+        let remote = req.mode == LaunchMode::RemoteServerAndClient;
+        if remote != req.remote.is_some() {
+            return Err(PgError::Launch(
+                "Invalid remote launch configuration.".into(),
+            ));
+        }
+        let remote_cmd = req
+            .remote
+            .as_ref()
+            .map(crate::remote::RemoteServer::command)
+            .transpose()?;
         if matches!(
             req.mode,
-            LaunchMode::ServerAndClient | LaunchMode::ClientOnly
+            LaunchMode::ServerAndClient
+                | LaunchMode::RemoteServerAndClient
+                | LaunchMode::ClientOnly
         ) && req.binaries.client_bin.is_none()
         {
             return Err(PgError::Launch(
@@ -636,7 +661,11 @@ impl SessionManager {
         self.stop_session().await;
         tokio::fs::create_dir_all(&req.sandbox_dir).await?;
 
-        let port = select_server_port(req.port)?;
+        let port = if remote {
+            req.port.filter(|p| *p != 0).unwrap_or(DEFAULT_SERVER_PORT)
+        } else {
+            select_server_port(req.port)?
+        };
 
         let on_log: Arc<dyn Fn(LogEvent) + Send + Sync> = Arc::new(on_log);
         let rcon_password = extract_cvar_override(&req.extra_server_cvars, "rconPassword")
@@ -648,38 +677,43 @@ impl SessionManager {
             rcon_password: rcon_password.clone(),
             on_log: on_log.clone(),
             server: None,
-            #[cfg(not(windows))]
             server_stdin: None,
             server_ready: false,
             clients: Vec::new(),
         };
 
-        if matches!(
-            req.mode,
-            LaunchMode::ServerAndClient | LaunchMode::ServerOnly
-        ) {
-            let server_args = build_server_args_with_rcon(&req, port, Some(&rcon_password));
-            on_log(LogEvent {
-                source: "server".into(),
-                stream: "system".into(),
-                line: format!(
-                    "Launching {} {}",
-                    req.binaries.server_bin.display(),
-                    redact_server_args_for_log(&server_args)
-                ),
-            });
-
-            let mut cmd = Command::new(&req.binaries.server_bin);
-            configure_shared_library_env(&mut cmd, &req.binaries, None);
-            let stdin_mode = if cfg!(windows) {
+        if req.mode != LaunchMode::ClientOnly {
+            let mut cmd = if let Some(ssh) = remote_cmd {
+                on_log(LogEvent {
+                    source: "server".into(),
+                    stream: "system".into(),
+                    line: format!("Connecting over SSH for PR #{}...", req.pr_number),
+                });
+                ssh
+            } else {
+                let server_args = build_server_args_with_rcon(&req, port, Some(&rcon_password));
+                on_log(LogEvent {
+                    source: "server".into(),
+                    stream: "system".into(),
+                    line: format!(
+                        "Launching {} {}",
+                        req.binaries.server_bin.display(),
+                        redact_server_args_for_log(&server_args)
+                    ),
+                });
+                let mut local = Command::new(&req.binaries.server_bin);
+                configure_shared_library_env(&mut local, &req.binaries, None);
+                local.args(&server_args);
+                local
+            };
+            cmd.stdin(if cfg!(windows) && !remote {
                 Stdio::null()
             } else {
                 Stdio::piped()
-            };
-            cmd.args(&server_args)
-                .stdin(stdin_mode)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
 
             #[cfg(windows)]
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
@@ -688,11 +722,15 @@ impl SessionManager {
                 PgError::Launch(format!("Failed to launch dedicated server: {err}"))
             })?;
 
-            #[cfg(not(windows))]
-            let stdin = child.stdin.take();
+            let mut stdin = child.stdin.take();
+            if let (Some(remote), Some(pipe)) = (&req.remote, &mut stdin) {
+                pipe.write_all(remote.request(&req, port).as_bytes())
+                    .await?;
+            }
             let stdout = child.stdout.take();
             let stderr = child.stderr.take();
 
+            let server_id = child.id();
             let inner_ref = self.inner.clone();
             let notify_ref = self.ready_notify.clone();
 
@@ -700,6 +738,7 @@ impl SessionManager {
                 spawn_server_log_reader(
                     out,
                     "stdout",
+                    server_id,
                     inner_ref.clone(),
                     notify_ref.clone(),
                     on_log.clone(),
@@ -707,14 +746,18 @@ impl SessionManager {
             }
 
             if let Some(err) = stderr {
-                spawn_server_log_reader(err, "stderr", inner_ref, notify_ref, on_log.clone());
+                spawn_server_log_reader(
+                    err,
+                    "stderr",
+                    server_id,
+                    inner_ref,
+                    notify_ref,
+                    on_log.clone(),
+                );
             }
 
             session.server = Some(child);
-            #[cfg(not(windows))]
-            {
-                session.server_stdin = stdin;
-            }
+            session.server_stdin = stdin;
         }
 
         {
@@ -722,6 +765,10 @@ impl SessionManager {
             *guard = Some(session);
         }
 
+        if remote && !self.wait_for_server_ready(Duration::from_mins(20)).await {
+            self.stop_session().await;
+            return Err(PgError::Launch("Remote session stopped before the server was ready. Check the Server log, SSH key and trusted host.".into()));
+        }
         if matches!(req.mode, LaunchMode::ServerAndClient) {
             // Wait up to 12s for server ready line so the client connects immediately.
             let _ = self.wait_for_server_ready(Duration::from_secs(12)).await;
@@ -729,17 +776,22 @@ impl SessionManager {
 
         if matches!(
             req.mode,
-            LaunchMode::ServerAndClient | LaunchMode::ClientOnly
+            LaunchMode::ServerAndClient
+                | LaunchMode::RemoteServerAndClient
+                | LaunchMode::ClientOnly
         ) {
-            let connect_port = if matches!(req.mode, LaunchMode::ServerAndClient) {
-                Some(port)
-            } else {
-                None
-            };
-            let client_child = spawn_client(&req, connect_port, &req.player_name, &on_log)?;
+            let connect_port = (req.mode != LaunchMode::ClientOnly).then_some(port);
             let mut guard = self.inner.lock().await;
-            if let Some(sess) = guard.as_mut() {
-                sess.clients.push(client_child);
+            let sess = guard
+                .as_mut()
+                .ok_or_else(|| PgError::Launch("Session stopped.".into()))?;
+            match spawn_client(&req, connect_port, &req.player_name, &on_log) {
+                Ok(child) => sess.clients.push(child),
+                Err(err) => {
+                    drop(guard);
+                    self.stop_session().await;
+                    return Err(err);
+                }
             }
         }
 
@@ -754,12 +806,12 @@ impl SessionManager {
                 let Some(sess) = guard.as_mut() else {
                     return false;
                 };
-                if sess.server_ready {
-                    return true;
-                }
                 if let Some(server) = sess.server.as_mut() {
                     if let Ok(Some(_)) = server.try_wait() {
                         return false;
+                    }
+                    if sess.server_ready {
+                        return true;
                     }
                 } else {
                     return false;
@@ -830,6 +882,12 @@ impl SessionManager {
         }
 
         #[cfg(windows)]
+        if self
+            .inner
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|s| s.request.remote.is_none())
         {
             let (port, rcon_password, on_log) = {
                 let guard = self.inner.lock().await;
@@ -862,10 +920,9 @@ impl SessionManager {
             {
                 sess.rcon_password = new_pass;
             }
-            Ok(())
+            return Ok(());
         }
 
-        #[cfg(not(windows))]
         {
             let on_log = {
                 let mut guard = self.inner.lock().await;
@@ -910,18 +967,22 @@ impl SessionManager {
         }
 
         #[cfg(windows)]
-        if sess.server.is_some() {
+        if sess.server.is_some() && sess.request.remote.is_none() {
             send_rcon_fire_and_forget(sess.port, &sess.rcon_password, "quit").await;
         }
 
-        #[cfg(not(windows))]
         if let Some(mut stdin) = sess.server_stdin.take() {
             let _ = stdin.write_all(b"quit\n").await;
             let _ = stdin.flush().await;
         }
 
         if let Some(mut server) = sess.server.take() {
-            let exited = tokio::time::timeout(Duration::from_millis(1200), server.wait()).await;
+            let timeout = if sess.request.remote.is_some() {
+                Duration::from_secs(6)
+            } else {
+                Duration::from_millis(1200)
+            };
+            let exited = tokio::time::timeout(timeout, server.wait()).await;
             if exited.is_err() {
                 let _ = server.kill().await;
                 let _ = server.wait().await;
@@ -947,6 +1008,7 @@ impl SessionManager {
 fn spawn_server_log_reader<R>(
     stream: R,
     stream_name: &'static str,
+    server_id: Option<u32>,
     inner_ref: Arc<Mutex<Option<ActiveSession>>>,
     notify_ref: Arc<Notify>,
     on_log: Arc<dyn Fn(LogEvent) + Send + Sync>,
@@ -958,7 +1020,9 @@ fn spawn_server_log_reader<R>(
         while let Ok(Some(line)) = lines.next_line().await {
             if line.contains("Server Initialization Complete") {
                 let mut guard = inner_ref.lock().await;
-                if let Some(s) = guard.as_mut() {
+                if let Some(s) = guard.as_mut()
+                    && s.server.as_ref().and_then(Child::id) == server_id
+                {
                     s.server_ready = true;
                 }
                 notify_ref.notify_waiters();
@@ -1052,6 +1116,7 @@ mod tests {
 
     fn sample_req() -> LaunchRequest {
         LaunchRequest {
+            remote: None,
             pr_number: 278,
             binaries: LocatedBinaries {
                 server_bin: PathBuf::from("/tmp/omohaaded"),
@@ -1104,6 +1169,35 @@ mod tests {
             args.windows(2)
                 .any(|w| w == ["+connect", "127.0.0.1:12345"])
         );
+    }
+
+    #[test]
+    fn remote_client_uses_game_endpoint_and_separates_local_and_remote_settings() {
+        let mut req = sample_req();
+        let remote = crate::remote::RemoteServer {
+            settings: crate::remote::RemoteSettings {
+                destination: "tester@build-host".into(),
+                ssh_port: Some(2222),
+                assets_dir: "/srv/Game Data".into(),
+                game_host: "game.example.org".into(),
+            },
+            repository: "MOHCentral/openmohaa".into(),
+            sha: "1".repeat(40),
+        };
+        req.remote = Some(remote.clone());
+        req.mode = LaunchMode::RemoteServerAndClient;
+        let args = build_client_args(&req, Some(12203), "Tester");
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["+connect", "game.example.org:12203"])
+        );
+        let request = remote.request(&req, 12203);
+        let data: serde_json::Value = serde_json::from_str(&request).unwrap();
+        assert_eq!(data["assets"], "/srv/Game Data");
+        assert_eq!(data["sha"], remote.sha);
+        assert_eq!(data["port"], 12203);
+        assert!(!request.contains("/games/mohaa"));
+        assert!(!request.contains("Custom Host"));
     }
 
     #[test]

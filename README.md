@@ -15,6 +15,32 @@ chmod +x Proving.Ground_*.AppImage
 
 If FUSE is unavailable, run `./Proving.Ground_*.AppImage --appimage-extract-and-run` instead.
 
+## Remote testing over SSH
+
+Run the PR server on a Linux host and play from Windows, macOS or Linux. This workflow needs no Docker or installed Proving Ground on the server.
+
+### Prepare Ubuntu once
+
+Use a dedicated non-root SSH account on an isolated test host. Building and running a PR executes its code as that account, so only select PRs you trust. On Ubuntu 24.04, have the host administrator install the build tools and SSH server.
+
+```bash
+sudo apt update
+sudo apt install openssh-server python3 ca-certificates git cmake ninja-build build-essential bison flex
+```
+
+- Put your own game files on both machines. For example, if the host has `/srv/mohaa/main/`, the remote folder is `/srv/mohaa`. Include `mainta/` or `maintt/` for the expansions. Proving Ground does not upload game data.
+- On the desktop, set up OpenSSH key authentication, verify the host fingerprint with the administrator and confirm `ssh -o BatchMode=yes tester@ubuntu` works without prompting. Use your SSH config for aliases and custom keys. Proving Ground uses your SSH client and does not ask for passwords.
+- The game listens on IPv4 interfaces. Allow only your testers to reach the game UDP port (default `12203`) through the firewall or VPN. SSH carries the console and build logs. Gameplay goes directly over UDP.
+
+### Start a session
+
+1. Select the PR and **Linux server (SSH) + local client** under **Launch mode**. Prepare a full client build using **Build locally** or **Download CI build**.
+2. Enter the SSH destination, optional SSH port and remote folder. Set **Game address** to the reachable IP or DNS name if the SSH alias differs from the game address.
+3. Choose **Start remote server + join**. Watch the Server log while Ubuntu fetches and verifies the commit, builds `omohaaded` and `game.so`, and loads the map. The local client joins when the server is ready.
+4. Type `status` in the console to check the players. **Stop session** closes the local client and stops the server. If SSH disconnects, the helper stops its own processes when it detects the closed connection.
+
+Server binaries are cached by commit in `~/.cache/proving-ground/servers/` on the host. Each launch has a temporary game home that is removed on exit. Local extra server arguments are not forwarded. Remote session logs are excluded from GitHub reports. To include logs from a later local test, clear the console after stopping the remote session.
+
 ## Exporting a Linux dedicated server
 
 On Windows, macOS or Linux, start Docker Desktop or Docker Engine in Linux container mode. Select a public OpenMoHAA PR you trust, click **Export Linux server**, and choose a destination folder. The export downloads the build tools and PR source inside a temporary Debian container. It checks the full commit SHA before compiling. If the PR changed, refresh it and try again.

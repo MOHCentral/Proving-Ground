@@ -9,7 +9,7 @@ on:
       tag:
         description: "Release tag to create or update"
         required: true
-        default: "v0.1.6"
+        default: "v0.1.7"
         type: string
 
 permissions:
@@ -38,6 +38,10 @@ jobs:
           fi
           cat <<'EOF' > "$RUNNER_TEMP/release-notes.md"
           MOHCentral Proving Ground desktop playtesting workbench for MOHCentral/openmohaa.
+
+          ### What's new in v0.1.7
+          - Select **Linux server (SSH) + local client** to build and run a trusted public PR on a Linux test host and automatically join from the desktop. Use the Server console and Stop session to manage the remote process.
+          - [Ubuntu setup and connection requirements](https://github.com/MOHCentral/Proving-Ground#remote-testing-over-ssh). This mode uses OpenSSH and a direct UDP connection for gameplay. Docker is optional for the separate archive export.
 
           ### What's new in v0.1.6
           - Select a public OpenMoHAA PR and click **Export Linux server** on Windows, macOS or Linux. Choose a folder to save the Linux x86-64 server and game module as a `.tar.gz` archive. The export requires Docker running Linux containers and an internet connection.

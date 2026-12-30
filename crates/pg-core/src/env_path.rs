@@ -204,6 +204,9 @@ pub fn extra_tool_dirs() -> Vec<PathBuf> {
 
     #[cfg(windows)]
     {
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            dirs.push(PathBuf::from(root).join(r"System32\OpenSSH"));
+        }
         dirs.extend(windows_registry_git_dirs());
         dirs.extend(windows_registry_cmake_dirs());
         dirs.extend(windows_vswhere_dirs());

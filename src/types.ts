@@ -2,11 +2,19 @@
 
 export type ThemeMode = "dark" | "light";
 export type TargetGame = "base" | "spearhead" | "breakthrough";
-export type LaunchMode = "server_and_client" | "server_only" | "client_only";
+export type LaunchMode = "server_and_client" | "remote_server_and_client" | "server_only" | "client_only";
 export type BuildTarget = "server_and_client" | "server_only";
 export type TestVerdict = "passed" | "failed" | "comment";
 
+export interface RemoteSettings {
+  destination: string;
+  ssh_port: number | null;
+  game_host: string;
+  assets_dir: string;
+}
+
 export interface AppSettings {
+  remote: RemoteSettings;
   repo_owner: string;
   repo_name: string;
   mohaa_assets_dir: string;
@@ -48,6 +56,7 @@ export interface AssetsInspection {
 }
 
 export interface SessionSnapshot {
+  game_host?: string | null;
   active: boolean;
   pr_number: number | null;
   port: number | null;
@@ -210,6 +219,7 @@ export const TARGET_GAME_OPTIONS: { value: TargetGame; label: string; defaultMap
 
 export const LAUNCH_MODE_OPTIONS: { value: LaunchMode; label: string }[] = [
   { value: "server_and_client", label: "Server + Client" },
+  { value: "remote_server_and_client", label: "Linux server (SSH) + local client" },
   { value: "server_only", label: "Server only" },
   { value: "client_only", label: "Client only" },
 ];

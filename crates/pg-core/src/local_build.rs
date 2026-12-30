@@ -452,6 +452,22 @@ where
         return Err(PgError::Cancelled);
     }
 
+    // A PR can advance between selecting it and fetching it. Never cache the new
+    // head under the old SHA or pair it with a different remote server revision.
+    let mut revision = Command::new(&git_bin);
+    revision
+        .env("PATH", &path_env)
+        .current_dir(&repo_dir)
+        .args(["rev-parse", "FETCH_HEAD"]);
+    #[cfg(windows)]
+    revision.creation_flags(0x0800_0000);
+    let output = revision.output().await?;
+    if !output.status.success() || String::from_utf8_lossy(&output.stdout).trim() != req.head_sha {
+        return Err(PgError::Build(
+            "The PR changed. Refresh the PR and rebuild.".into(),
+        ));
+    }
+
     on_progress("Checking out PR commit...", Some(35.0));
     if checkout_dir.exists() {
         let mut remove_cmd = Command::new(&git_bin);
@@ -485,7 +501,7 @@ where
                 "--detach",
                 "--force",
                 &checkout_dir.to_string_lossy(),
-                "FETCH_HEAD",
+                &req.head_sha,
             ]),
         cancel.clone(),
         &on_log,
