@@ -20,6 +20,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 zip.workspace = true
+zeroize = "1"
 tempfile.workspace = true
 
 [lints]

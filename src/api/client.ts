@@ -143,6 +143,14 @@ export async function clearPrCache(): Promise<void> {
   return invoke<void>("clear_pr_cache");
 }
 
+export function hasSshPassword(destination: string, port: number | null) {
+  return invoke<boolean>("has_ssh_password", { destination, port });
+}
+
+export function forgetSshPassword() {
+  return invoke<void>("forget_ssh_password");
+}
+
 export async function startTestSession(input: {
   pr_number: number;
   head_sha: string;
@@ -156,7 +164,7 @@ export async function startTestSession(input: {
   start_minimized: boolean;
   extra_server_cvars: string;
   extra_client_cvars: string;
-}, sshLogin?: { destination: string; ssh_port: number | null; password: string }): Promise<SessionSnapshot> {
+}, sshLogin?: { destination: string; ssh_port: number | null; password: string | null }): Promise<SessionSnapshot> {
   requireTauri();
   return invoke<SessionSnapshot>("start_test_session", sshLogin ? { input, sshLogin } : { input });
 }

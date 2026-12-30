@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { forgetSshPassword, hasSshPassword } from "../api/client";
 import { formatBytesMb, formatShortSha } from "../lib/markdown";
 import {
   GAMETYPE_OPTIONS,
@@ -50,7 +51,7 @@ interface LaunchDeckProps {
   onExportLinux: () => void;
   linuxArchive: string | null;
   onCancelPrepare: () => void;
-  onLaunch: (password?: string) => void;
+  onLaunch: (password?: string | null) => void;
   onLaunchExtraClient: () => void;
   onStopSession: () => void;
   onOpenAuth: () => void;
@@ -99,9 +100,16 @@ export function LaunchDeck({
   const remoteMode = launchConfig.mode === "remote_server_and_client";
   const profile = launchConfig.remote;
   const [password, setPassword] = useState("");
+  const [savedFor, setSavedFor] = useState("");
+  const [storeError, setStoreError] = useState("");
+  const [forgetting, setForgetting] = useState(false);
   const passwordMode = remoteMode && profile.password_login;
   const setRemote = (patch: Partial<RemoteSettings>) => {
-    if ("password_login" in patch || "destination" in patch || "ssh_port" in patch) setPassword("");
+    if ("password_login" in patch || "destination" in patch || "ssh_port" in patch) {
+      setPassword("");
+      setSavedFor("");
+      setStoreError("");
+    }
     onChangeConfig({ remote: { ...profile, ...patch } });
   };
   const destination = profile.destination.trim();
@@ -111,6 +119,33 @@ export function LaunchDeck({
     destination.split("@").every((part) => part !== "." && part !== "..") &&
     (profile.ssh_port === null || (Number.isInteger(profile.ssh_port) && profile.ssh_port >= 1 && profile.ssh_port <= 65535));
   const sshPort = profile.ssh_port === null ? "" : ` -p ${profile.ssh_port}`;
+  const account = passwordMode && validSsh && user && !rootLogin
+    ? `${destination}:${profile.ssh_port ?? 22}` : "";
+  const saved = !!account && savedFor === account && !password;
+  useEffect(() => {
+    if (!account || launching || isSessionForThisPr || forgetting) return;
+    let cancelled = false;
+    void hasSshPassword(destination, profile.ssh_port).then((exists) => {
+      if (!cancelled) setSavedFor(exists ? account : "");
+    }).catch(() => {
+      if (!cancelled) setSavedFor("");
+    });
+    return () => { cancelled = true; };
+  }, [account, destination, profile.ssh_port, launching, isSessionForThisPr, forgetting]);
+
+  async function forgetPassword() {
+    setForgetting(true);
+    try {
+      await forgetSshPassword();
+      setStoreError("");
+      setSavedFor("");
+    } catch {
+      setStoreError("Could not forget the password. Close Proving Ground to clear it.");
+    } finally {
+      setForgetting(false);
+    }
+  }
+
   function remoteLaunchHint() {
     if (!assetsValid) return "Choose your local MOHAA assets folder in Settings.";
     if (!host) return passwordMode ? "Enter the SSH host." : "Enter the SSH destination.";
@@ -124,7 +159,8 @@ export function LaunchDeck({
     if (launchConfig.port && (Number(launchConfig.port) < 1 || Number(launchConfig.port) > 65535)) {
       return "Enter a UDP port from 1 to 65535.";
     }
-    if (passwordMode && !password) return "Enter your SSH password for each launch. Press Enter to connect.";
+    if (forgetting) return "Removing saved password…";
+    if (passwordMode && !password && !saved) return "Enter your SSH password and press Enter to connect.";
     return "";
   }
   const remoteHint = remoteMode ? remoteLaunchHint() : "";
@@ -135,14 +171,21 @@ export function LaunchDeck({
   const startingRemote = remoteMode && launching && !isSessionForThisPr;
 
   const launch = () => {
-    onLaunch(passwordMode ? password : undefined);
+    onLaunch(passwordMode ? (saved ? null : password) : undefined);
     setPassword("");
   };
-  const passwordField = (
+  const passwordField = saved ? (
+    <>
+      <span>SSH password remembered until exit</span>
+      <button type="button" className="btn btn-sm" disabled={forgetting || launching} onClick={() => void forgetPassword()}>
+        Forget password
+      </button>
+    </>
+  ) : (
     <label className="field">
       <span className="field-label">SSH password</span>
       <input className="input" type="password" autoComplete="off" value={password}
-        disabled={launching || stopping} placeholder="Required each launch" onChange={(e) => setPassword(e.target.value)}
+        disabled={launching || stopping} placeholder="SSH password" onChange={(e) => setPassword(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.repeat && clientReady && !remoteHint && !launching) launch();
         }} />
@@ -401,7 +444,7 @@ export function LaunchDeck({
             id="launch-mode"
             className="select"
             value={launchConfig.mode}
-            disabled={stopping || launching || isSessionForThisPr}
+            disabled={forgetting || stopping || launching || isSessionForThisPr}
             onChange={(e) => {
               setPassword("");
               const mode = e.target.value as LaunchMode;
@@ -480,7 +523,7 @@ export function LaunchDeck({
       </div>
 
       {remoteMode && (
-        <fieldset className="remote-profile" disabled={stopping || launching || isSessionForThisPr}>
+        <fieldset className="remote-profile" disabled={forgetting || stopping || launching || isSessionForThisPr}>
           <legend>Remote Linux server</legend>
           <div className="remote-fields">
             <label className="field">
@@ -537,7 +580,8 @@ export function LaunchDeck({
           </div>
           {rootLogin && <p role="alert">Use a non-root Ubuntu test account.</p>}
           {passwordMode && <p>Use a server that accepts SSH passwords. Verify its fingerprint when prompted.
-            Your password is cleared on launch and never saved.</p>}
+            After a successful login, the password stays in memory until you forget it or close Proving Ground.</p>}
+          {passwordMode && storeError && <p role="alert">{storeError}</p>}
           {!passwordMode && validSsh && !rootLogin && (
             <div className="field ssh-setup">
               <label className="field-label" htmlFor="ssh-setup">First SSH connection</label>

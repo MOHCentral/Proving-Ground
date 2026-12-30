@@ -479,6 +479,7 @@ async fn live_remote_client() {
     let snap = if let Some(path) = password_file {
         let fingerprint = read("PG_SSH_TEST_FINGERPRINT");
         let login = pg_core::password_ssh::PasswordLogin {
+            cache: pg_core::password_ssh::PasswordCache::default(),
             password: std::fs::read_to_string(path)
                 .unwrap()
                 .trim_end_matches(['\r', '\n'])

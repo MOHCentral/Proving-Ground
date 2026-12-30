@@ -436,7 +436,46 @@ describe("Proving Ground App click-through", () => {
     expect(launches[1][1].input).toEqual(launches[0][1].input);
   });
 
-  it("uses a one-launch password without saving it or falling back to key login", async () => {
+  it("reuses the SSH password until forgotten without sending it back to the UI", async () => {
+    const user = userEvent.setup();
+    const previous = mockInvoke.getMockImplementation()!;
+    let remembered = false;
+    let active = false;
+    const running = { ...sampleBootstrap.session, active: true, server_ready: true,
+      server_running: true, pr_number: samplePr.number, game_host: "ubuntu", port: 12203 };
+    mockInvoke.mockImplementation(async (cmd: string, args) => {
+      if (cmd === "get_app_bootstrap") return { ...sampleBootstrap, settings: {
+        ...sampleBootstrap.settings, remote: { destination: "qa@ubuntu", ssh_port: null,
+          assets_dir: "/srv/mohaa", game_host: "", password_login: true },
+      }};
+      if (cmd === "get_pr_detail") return [sampleDetail, {
+        pr_number: samplePr.number, head_sha: samplePr.head_sha, source: "local_cmake",
+        binaries: { client_bin: "openmohaa", server_bin: "omohaaded" },
+      }];
+      if (cmd === "has_ssh_password") return remembered && args.destination === "qa@ubuntu" && args.port === null;
+      if (cmd === "forget_ssh_password") { remembered = false; return; }
+      if (cmd === "start_test_session") { active = remembered = true; return running; }
+      if (cmd === "get_session_status" && active) return running;
+      if (cmd === "stop_test_session") { active = false; return sampleBootstrap.session; }
+      return previous(cmd);
+    });
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: /#278/i }));
+    await user.selectOptions(await screen.findByLabelText("Launch mode"), "remote_server_and_client");
+    await user.type(screen.getByLabelText("SSH password"), "fixture{Enter}");
+    await user.click(await screen.findByRole("button", { name: "Stop session" }));
+    await screen.findByText("SSH password remembered until exit");
+    expect(screen.queryByLabelText("SSH password")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Start remote server + join" }));
+    await user.click(await screen.findByRole("button", { name: "Stop session" }));
+    const launches = mockInvoke.mock.calls.filter(([cmd]) => cmd === "start_test_session");
+    expect(launches.map(([, args]) => args.sshLogin.password)).toEqual(["fixture", null]);
+    await user.click(await screen.findByRole("button", { name: "Forget password" }));
+    expect(await screen.findByLabelText("SSH password")).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Start remote server + join" })).toBeDisabled();
+  });
+
+  it("keeps failed passwords out of settings without falling back to key login", async () => {
     const user = userEvent.setup();
     const previous = mockInvoke.getMockImplementation()!;
     mockInvoke.mockImplementation(async (cmd: string) => {
@@ -465,7 +504,7 @@ describe("Proving Ground App click-through", () => {
     expect(password).toHaveValue("");
     expect(start).toBeDisabled();
     expect(screen.queryByLabelText("First SSH connection")).not.toBeInTheDocument();
-    expect(screen.getByText("Enter your SSH password for each launch. Press Enter to connect.")).toBeInTheDocument();
+    expect(screen.getByText("Enter your SSH password and press Enter to connect.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Prepare local client" })).not.toBeInTheDocument();
     const secret = " test-only & stuff ";
     await user.type(password, secret);

@@ -9,12 +9,65 @@ use russh::{
     keys::{HashAlg, PublicKeyOrCertificate, known_hosts},
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use zeroize::Zeroizing;
 
 use crate::{PgError, PgResult, config::config_dir, remote::RemoteServer};
 
-/// One launch only. Deliberately neither serializable nor printable.
+struct Remembered {
+    destination: String,
+    port: u16,
+    password: Zeroizing<String>,
+}
+
+/// Only the last authenticated account is kept, for the lifetime of the app.
+#[derive(Clone, Default)]
+pub struct PasswordCache(Arc<std::sync::Mutex<Option<Remembered>>>);
+
+impl PasswordCache {
+    fn remember(&self, destination: String, port: u16, password: Zeroizing<String>) {
+        if let Ok(mut entry) = self.0.lock() {
+            *entry = Some(Remembered {
+                destination,
+                port,
+                password,
+            });
+        }
+    }
+
+    fn matches(entry: &Remembered, destination: &str, port: Option<u16>) -> bool {
+        entry.destination == destination && entry.port == port.unwrap_or(22)
+    }
+
+    #[must_use]
+    pub fn contains(&self, destination: &str, port: Option<u16>) -> bool {
+        self.0.lock().is_ok_and(|entry| {
+            entry
+                .as_ref()
+                .is_some_and(|e| Self::matches(e, destination, port))
+        })
+    }
+
+    #[must_use]
+    pub fn get(&self, destination: &str, port: Option<u16>) -> Option<String> {
+        self.0
+            .lock()
+            .ok()?
+            .as_ref()
+            .filter(|e| Self::matches(e, destination, port))
+            .map(|e| e.password.to_string())
+    }
+
+    pub fn forget(&self) {
+        if let Ok(mut entry) = self.0.lock() {
+            *entry = None;
+        }
+    }
+}
+
+/// Deliberately neither serializable nor printable.
 pub struct PasswordLogin {
     pub password: String,
+    pub cache: PasswordCache,
     pub confirm: Box<dyn FnOnce(String) -> bool + Send>,
 }
 
@@ -117,6 +170,7 @@ pub(crate) async fn serve(
     )
     .await
     .map_err(|_| PgError::Launch("SSH host verification timed out.".into()))??;
+    let password = Zeroizing::new(login.password.clone());
     let auth = tokio::time::timeout(
         Duration::from_secs(30),
         session.authenticate_password(user, login.password),
@@ -128,6 +182,12 @@ pub(crate) async fn serve(
         partial_success,
     } = auth
     {
+        if login
+            .cache
+            .contains(&remote.settings.destination, Some(port))
+        {
+            login.cache.forget();
+        }
         let reason = if partial_success {
             "This account requires additional authentication. Use OpenSSH key mode."
         } else if !remaining_methods.contains(&MethodKind::Password) {
@@ -138,6 +198,9 @@ pub(crate) async fn serve(
         return Err(PgError::Launch(reason.into()));
     }
 
+    login
+        .cache
+        .remember(remote.settings.destination.clone(), port, password);
     let mut channel = session.channel_open_session().await?;
     channel.exec(true, RemoteServer::helper_command()).await?;
     let mut input = [0; 4096];
@@ -173,6 +236,26 @@ mod tests {
         PublicKey,
         public::{Ed25519PublicKey, KeyData},
     };
+
+    #[test]
+    fn passwords_are_scoped_and_can_be_forgotten() {
+        let cache = PasswordCache::default();
+        cache.remember(
+            "tester@ubuntu".into(),
+            22,
+            Zeroizing::new(" test only ".into()),
+        );
+        assert_eq!(
+            cache.clone().get("tester@ubuntu", None).as_deref(),
+            Some(" test only ")
+        );
+        assert!(!cache.contains("Tester@ubuntu", None));
+        assert!(!cache.contains("tester@other", None));
+        assert!(!cache.contains("tester@ubuntu", Some(2222)));
+        assert!(!PasswordCache::default().contains("tester@ubuntu", None));
+        cache.forget();
+        assert!(!cache.contains("tester@ubuntu", Some(22)));
+    }
 
     fn test_key(byte: u8) -> PublicKeyOrCertificate {
         PublicKey::new(KeyData::Ed25519(Ed25519PublicKey([byte; 32])), "").into()

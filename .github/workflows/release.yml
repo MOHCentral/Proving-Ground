@@ -13,7 +13,7 @@ on:
       tag:
         description: "Release tag to create or update"
         required: true
-        default: "v0.1.12"
+        default: "v0.1.13"
         type: string
 
 permissions:
@@ -43,8 +43,11 @@ jobs:
           cat <<'EOF' > "$RUNNER_TEMP/release-notes.md"
           MOHCentral Proving Ground desktop playtesting workbench for MOHCentral/openmohaa.
 
+          ### What's new in v0.1.13
+          - Enter your SSH password once while Proving Ground is open. After **Stop session**, click **Start remote server + join** again for the same account, host and SSH port.
+          - **Forget password** clears it immediately. Closing the app also clears it. The password stays in memory only.
+
           ### What's new in v0.1.12
-          - Restart the same Linux session by entering the one-time SSH password next to **Start remote server + join** and pressing Enter. The app keeps the connection settings and clears the password on launch.
           - **Stopping** stays visible during shutdown. The next launch waits for the previous server to exit before reusing its port.
 
           ### What's new in v0.1.11
@@ -58,7 +61,7 @@ jobs:
 
           ### What's new in v0.1.9
           - Select **Linux server (SSH) + local client** and choose **Password** under **SSH login**. Enter the host, non-root username and password directly in the app. No terminal setup is needed if the server accepts passwords.
-          - [Verify the server fingerprint](https://github.com/MOHCentral/Proving-Ground#first-ssh-connection) when prompted. The app remembers the host and account. Enter the password again for each launch.
+          - [Verify the server fingerprint](https://github.com/MOHCentral/Proving-Ground#first-ssh-connection) when prompted. The app remembers the host and account.
           - Existing OpenSSH key profiles continue to use your desktop SSH client.
 
           ### What's new in v0.1.8

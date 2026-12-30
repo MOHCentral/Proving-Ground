@@ -102,6 +102,7 @@ pub struct AppState {
     pub settings: RwLock<AppSettings>,
     pub auth: AuthManager,
     pub session: SessionManager,
+    pub ssh_password: pg_core::password_ssh::PasswordCache,
     pub cached_builds: RwLock<HashMap<String, CachedBuildInfo>>,
     pub build_cancel: RwLock<Option<Arc<AtomicBool>>>,
     pub http: reqwest::Client,
@@ -118,6 +119,7 @@ impl AppState {
             settings: RwLock::new(settings),
             auth: AuthManager::new(),
             session: SessionManager::new(),
+            ssh_password: pg_core::password_ssh::PasswordCache::default(),
             cached_builds: RwLock::new(HashMap::new()),
             build_cancel: RwLock::new(None),
             http,
@@ -699,7 +701,19 @@ pub async fn clear_pr_cache(state: State<'_, AppState>) -> Result<(), String> {
 pub struct SshLogin {
     destination: String,
     ssh_port: Option<u16>,
-    password: String,
+    password: Option<String>,
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri injects State by value.
+pub fn has_ssh_password(state: State<'_, AppState>, destination: &str, port: Option<u16>) -> bool {
+    state.ssh_password.contains(destination, port)
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri injects State by value.
+pub fn forget_ssh_password(state: State<'_, AppState>) {
+    state.ssh_password.forget();
 }
 
 #[tauri::command]
@@ -777,7 +791,11 @@ pub async fn start_test_session(
             return Err("The SSH destination changed. Enter the password again.".into());
         }
         let credentials = pg_core::password_ssh::PasswordLogin {
-            password: login.password,
+            cache: state.ssh_password.clone(),
+            password: login
+                .password
+                .or_else(|| state.ssh_password.get(&login.destination, login.ssh_port))
+                .ok_or("Enter the SSH password again.")?,
             confirm: Box::new(move |prompt| {
                 app.dialog()
                     .message(prompt)

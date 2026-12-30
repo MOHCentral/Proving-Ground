@@ -57,6 +57,8 @@ pub fn run() {
             commands::export_linux_server,
             commands::cancel_prepare_build,
             commands::clear_pr_cache,
+            commands::has_ssh_password,
+            commands::forget_ssh_password,
             commands::start_test_session,
             commands::launch_extra_client,
             commands::stop_test_session,
@@ -72,6 +74,7 @@ pub fn run() {
                 tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
             ) {
                 let state = app_handle.state::<AppState>();
+                state.ssh_password.forget();
                 state.session.stop_session_blocking();
             }
         });

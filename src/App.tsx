@@ -350,7 +350,7 @@ export function App() {
     }
   };
 
-  const handleLaunch = async (password?: string) => {
+  const handleLaunch = async (password?: string | null) => {
     if (!prDetail) {
       return;
     }
