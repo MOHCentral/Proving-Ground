@@ -1,7 +1,8 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import { ConsoleDrawer } from "./components/ConsoleDrawer";
 import type { BootstrapPayload, PrDetail, PrSummary } from "./types";
 
 const mockInvoke = vi.fn();
@@ -600,6 +601,28 @@ describe("Proving Ground App click-through", () => {
     await user.selectOptions(modeSelect, "server_and_client");
     expect(screen.getByText(/Prepared build is server-only/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Start server \+ client/i })).toBeDisabled();
+  });
+
+  it("keeps scrollback stable, filters lines and opens the local server log", async () => {
+    const user = userEvent.setup();
+    const props = { remoteLaunch: 1, remoteStarting: false, serverRunning: true,
+      onClearLogs: vi.fn(), onSendCommand: vi.fn() };
+    const entry = (line: string) => ({ source: "server", stream: "stdout", line });
+    const { rerender } = render(<ConsoleDrawer {...props} logs={[entry("first")]} />);
+    const output = screen.getByRole("log");
+    Object.defineProperties(output, { scrollHeight: { value: 800 }, clientHeight: { value: 190 } });
+    fireEvent.scroll(output, { target: { scrollTop: 80 } });
+    rerender(<ConsoleDrawer {...props} logs={[entry("map loaded"), entry("joined")]} />);
+    expect(output.scrollTop).toBe(80);
+    expect(output).toHaveTextContent("first");
+    await user.click(screen.getByRole("button", { name: "Resume scroll" }));
+    expect(output).toHaveTextContent("joined");
+    expect(output.scrollTop).toBe(800);
+    await user.type(screen.getByLabelText("Filter console lines"), "MAP");
+    expect(output).toHaveTextContent("map loaded");
+    expect(output).not.toHaveTextContent("joined");
+    await user.click(screen.getByRole("button", { name: "Open log" }));
+    expect(mockInvoke).toHaveBeenCalledWith("open_server_log");
   });
 
   it("sends console commands and switches filter from build to server", async () => {

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::server_log::{self, ServerLog};
 use pg_core::artifacts::{
     HostPlatform, LocatedBinaries, current_host_platform, extract_artifact_zip, locate_binaries,
 };
@@ -25,8 +26,9 @@ use pg_core::local_build::{
 use pg_core::review_format::{TestReportMetadata, TestVerdict, format_report_markdown};
 use pg_core::runner::{LaunchMode, LaunchRequest, LogEvent, SessionManager, SessionSnapshot};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
 use tokio::sync::RwLock;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -716,6 +718,75 @@ pub fn forget_ssh_password(state: State<'_, AppState>) {
     state.ssh_password.forget();
 }
 
+fn log_folder(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_log_dir()
+        .map(|dir| dir.join("servers"))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri injects AppHandle by value.
+pub fn open_server_log(app: AppHandle) -> Result<(), String> {
+    let path = server_log::latest(&log_folder(&app)?)
+        .ok_or("Start a server to create a log on this computer.")?;
+    app.opener()
+        .open_path(path.to_string_lossy(), None::<&str>)
+        .map_err(|e| format!("Could not open {} ({e})", path.display()))
+}
+
+fn session_logger(app: AppHandle, pr: u64) -> impl Fn(LogEvent) + Send + Sync + 'static {
+    let file = std::sync::OnceLock::new();
+    move |event: LogEvent| {
+        if event.source == "server" {
+            let log = file.get_or_init(|| {
+                match log_folder(&app)
+                    .and_then(|dir| ServerLog::create(&dir, pr).map_err(|e| e.to_string()))
+                {
+                    Ok(log) => {
+                        emit_log(
+                            &app,
+                            LogEvent {
+                                source: "server".into(),
+                                stream: "system".into(),
+                                line: format!(
+                                    "Live server log on this computer: {}",
+                                    log.path.display()
+                                ),
+                            },
+                        );
+                        Some(log)
+                    }
+                    Err(error) => {
+                        emit_log(
+                            &app,
+                            LogEvent {
+                                source: "server".into(),
+                                stream: "stderr".into(),
+                                line: format!("Cannot create server log: {error}"),
+                            },
+                        );
+                        None
+                    }
+                }
+            });
+            if let Some(log) = log
+                && let Err(error) = log.append(&event)
+            {
+                emit_log(
+                    &app,
+                    LogEvent {
+                        source: "server".into(),
+                        stream: "stderr".into(),
+                        line: format!("Server log stopped updating: {error}"),
+                    },
+                );
+            }
+        }
+        emit_log(&app, event);
+    }
+}
+
 #[tauri::command]
 pub async fn start_test_session(
     app: AppHandle,
@@ -780,8 +851,7 @@ pub async fn start_test_session(
         extra_client_cvars: input.extra_client_cvars,
     };
 
-    let app_log = app.clone();
-    let on_log = move |event| emit_log(&app_log, event);
+    let on_log = session_logger(app.clone(), req.pr_number);
     if let Some(login) = ssh_login {
         if !req.remote.as_ref().is_some_and(|r| {
             r.settings.destination == login.destination

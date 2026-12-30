@@ -176,6 +176,10 @@ export async function launchExtraClient(nameSuffix?: string): Promise<SessionSna
   });
 }
 
+export function openServerLog() {
+  return invoke<void>("open_server_log");
+}
+
 export async function stopTestSession(): Promise<SessionSnapshot> {
   requireTauri();
   return invoke<SessionSnapshot>("stop_test_session");

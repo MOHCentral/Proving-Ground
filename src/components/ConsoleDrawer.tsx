@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { openServerLog } from "../api/client";
 import type { LogEvent } from "../types";
 
 interface ConsoleDrawerProps {
@@ -24,7 +25,11 @@ export function ConsoleDrawer({
 }: ConsoleDrawerProps) {
   const [expanded, setExpanded] = useState(true);
   const [filter, setFilter] = useState<LogFilter>("all");
-  const [autoScroll, setAutoScroll] = useState(true);
+  // Freeze the current lines while reading, even if the live buffer rolls over.
+  const [paused, setPaused] = useState<LogEvent[] | null>(null);
+  const autoScroll = paused === null;
+  const [search, setSearch] = useState("");
+  const [logError, setLogError] = useState<string | null>(null);
   const [command, setCommand] = useState("");
   const [history, setHistory] = useState<string[]>([]);
   const [historyIdx, setHistoryIdx] = useState<number | null>(null);
@@ -35,7 +40,9 @@ export function ConsoleDrawer({
   function showServer() {
     setExpanded(true);
     setFilter("server");
-    setAutoScroll(true);
+    setPaused(null);
+    setSearch("");
+    setLogError(null);
     setCmdError(null);
   }
 
@@ -43,18 +50,26 @@ export function ConsoleDrawer({
     if (remoteLaunch > 0) showServer();
   }, [remoteLaunch]);
 
+  const lines = paused ?? logs;
   const visibleLogs = useMemo(() => {
-    if (filter === "all") {
-      return logs;
-    }
-    return logs.filter((entry) => entry.source === filter);
-  }, [logs, filter]);
+    const needle = search.trim().toLowerCase();
+    return lines.filter((entry) => (filter === "all" || entry.source === filter)
+      && (!needle || entry.line.toLowerCase().includes(needle)));
+  }, [lines, filter, search]);
 
-  useEffect(() => {
-    if (expanded && autoScroll && outputRef.current) {
-      outputRef.current.scrollTop = outputRef.current.scrollHeight;
-    }
+  useLayoutEffect(() => {
+    const output = outputRef.current;
+    if (expanded && autoScroll && output) output.scrollTop = output.scrollHeight;
   }, [visibleLogs, expanded, autoScroll]);
+
+  async function handleOpenLog() {
+    setLogError(null);
+    try {
+      await openServerLog();
+    } catch (error) {
+      setLogError(String(error));
+    }
+  }
 
   const handleCopy = async () => {
     const text = visibleLogs.map((l) => `[${l.source}] ${l.line}`).join("\n");
@@ -135,6 +150,8 @@ export function ConsoleDrawer({
               aria-pressed={filter === src}
               onClick={() => {
                 setFilter(src);
+                setPaused(null);
+                setSearch("");
                 setExpanded(true);
               }}
             >
@@ -150,11 +167,15 @@ export function ConsoleDrawer({
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          <input type="search" className="input console-search" aria-label="Filter console lines"
+            placeholder="Filter lines" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <button type="button" className="btn btn-sm" onClick={() => void handleOpenLog()}
+            title="Open the latest server log on this computer">Open log</button>
           <button
             type="button"
             className="btn btn-sm btn-ghost"
             aria-pressed={autoScroll}
-            onClick={() => setAutoScroll((prev) => !prev)}
+            onClick={() => setPaused(autoScroll ? logs : null)}
           >
             {autoScroll ? "Pause scroll" : "Resume scroll"}
           </button>
@@ -170,25 +191,32 @@ export function ConsoleDrawer({
             type="button"
             className="btn btn-sm btn-ghost"
             disabled={logs.length === 0}
-            onClick={onClearLogs}
+            onClick={() => { setPaused(null); setSearch(""); onClearLogs(); }}
           >
             Clear
           </button>
         </div>
       </div>
 
+      {logError && <div className="notice notice-bad" role="alert">{logError}</div>}
       {expanded && (
         <>
           <div
             ref={outputRef}
             className="console-output"
             role="log"
+            tabIndex={0}
+            onScroll={({ currentTarget: el }) => {
+              const bottom = el.scrollHeight - el.clientHeight - el.scrollTop <= 2;
+              if (!bottom && autoScroll) setPaused(logs);
+              if (bottom && !autoScroll && el.scrollHeight > el.clientHeight) setPaused(null);
+            }}
             aria-live="off"
             aria-label="Streamed build, server, and client output"
           >
             {visibleLogs.length === 0 && !remoteStarting ? (
               <span style={{ color: "var(--faint)" }}>
-                No output yet. Download a build, run a local build, or launch a session to stream logs here.
+                {search ? "No matching lines." : paused ? "Scroll paused. Resume to see new output." : "No output yet. Start a build or session to stream logs here."}
               </span>
             ) : (
               visibleLogs.map((entry, idx) => (

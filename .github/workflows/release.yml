@@ -13,7 +13,7 @@ on:
       tag:
         description: "Release tag to create or update"
         required: true
-        default: "v0.1.13"
+        default: "v0.1.14"
         type: string
 
 permissions:
@@ -42,6 +42,10 @@ jobs:
           fi
           cat <<'EOF' > "$RUNNER_TEMP/release-notes.md"
           MOHCentral Proving Ground desktop playtesting workbench for MOHCentral/openmohaa.
+
+          ### What's new in v0.1.14
+          - Scroll up to pause the console, filter messages, then scroll to the bottom or click **Resume scroll** to follow live output.
+          - **Open log** opens the latest server log on the tester's computer. It keeps updating while the console is paused and remains available after Stop. [Log locations and privacy](https://github.com/MOHCentral/Proving-Ground#server-console-and-logs).
 
           ### What's new in v0.1.13
           - Enter your SSH password once while Proving Ground is open. After **Stop session**, click **Start remote server + join** again for the same account, host and SSH port.

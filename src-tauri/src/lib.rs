@@ -3,6 +3,7 @@
 //! Tauri v2 application setup and command registration.
 
 mod commands;
+mod server_log;
 
 use commands::AppState;
 use tauri::Manager;
@@ -61,6 +62,7 @@ pub fn run() {
             commands::forget_ssh_password,
             commands::start_test_session,
             commands::launch_extra_client,
+            commands::open_server_log,
             commands::stop_test_session,
             commands::send_server_command,
             commands::get_session_status,

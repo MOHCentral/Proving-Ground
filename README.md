@@ -71,6 +71,17 @@ The first launch compiles the dedicated server on Linux. Proving Ground chooses 
 
 Server binaries are cached by commit in `~/.cache/proving-ground/servers/` on the host. Each launch has a temporary game home that is removed on exit. Local extra server arguments are not forwarded. Remote session logs are excluded from GitHub reports. To include logs from a later local test, clear the console after stopping the remote session.
 
+## Server console and logs
+
+Scroll up in **Server** to pause the view. Scroll back to the bottom or click **Resume scroll** to follow new lines. **Filter lines** searches the current console view. The console keeps a limited history.
+
+**Open log** opens the latest server session in your computer's default log viewer, even after Stop. Each launch creates a separate file on the tester's computer. It receives new server output even while the console is paused or filtered. Some text editors require a reload to see changes. **Clear** clears the console view only.
+
+- Windows: `%LOCALAPPDATA%\org.mohcentral.proving-ground\logs\servers`
+- Linux: `$XDG_DATA_HOME/org.mohcentral.proving-ground/logs/servers` (usually under `~/.local/share`)
+
+The files exclude typed commands and lines mentioning passwords. They can still contain player names, IP addresses, chat and local paths. Review them before sharing and remove old files when no longer needed.
+
 ## Exporting a Linux dedicated server
 
 On Windows, macOS or Linux, start Docker Desktop or Docker Engine in Linux container mode. Select a public OpenMoHAA PR you trust, click **Export Linux server**, and choose a destination folder. The export downloads the build tools and PR source inside a temporary Debian container. It checks the full commit SHA before compiling. If the PR changed, refresh it and try again.
