@@ -1378,6 +1378,7 @@ mod tests {
         let mut req = sample_req();
         let remote = crate::remote::RemoteServer {
             settings: crate::remote::RemoteSettings {
+                storage: crate::remote::ServerStorage::Sandbox,
                 password_login: false,
                 destination: "tester@build-host".into(),
                 ssh_port: Some(2222),
@@ -1396,6 +1397,7 @@ mod tests {
         );
         let request = remote.request(&req, 12203);
         let data: serde_json::Value = serde_json::from_str(&request).unwrap();
+        assert_eq!(data["storage"], "sandbox");
         assert_eq!(data["assets"], "/srv/Game Data");
         assert_eq!(data["sha"], remote.sha);
         assert_eq!(data["port"], 12203);

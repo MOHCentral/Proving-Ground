@@ -11,9 +11,18 @@ use tokio::time::Instant;
 use crate::runner::LaunchRequest;
 use crate::{PgError, PgResult, env_path};
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerStorage {
+    #[default]
+    Persistent,
+    Sandbox,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RemoteSettings {
+    pub storage: ServerStorage,
     pub destination: String,
     pub password_login: bool,
     pub ssh_port: Option<u16>,
@@ -128,6 +137,7 @@ impl RemoteServer {
         };
         let data = serde_json::json!({
             "repo": self.repository, "pr": req.pr_number, "sha": self.sha,
+            "storage": self.settings.storage,
             "assets": self.settings.assets_dir, "game": req.target_game.as_cvar_value(),
             "map": map, "gametype": req.gametype, "port": port,
         });
@@ -254,6 +264,7 @@ mod tests {
     fn old_profiles_use_keys_and_password_profiles_require_a_user() {
         let settings: RemoteSettings =
             serde_json::from_str(r#"{"destination":"box","assets_dir":"/srv/mohaa"}"#).unwrap();
+        assert_eq!(settings.storage, ServerStorage::Persistent);
         assert!(!settings.password_login);
         let mut server = RemoteServer {
             settings,

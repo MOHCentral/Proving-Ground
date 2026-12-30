@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Run as the test user on Linux. SSH stdin owns the build and server lifetime."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -184,6 +185,27 @@ def build(req, root, work):
     return dest
 
 
+def server_home(req, work):
+    mode = req.get("storage", "persistent")
+    if mode == "sandbox":
+        return work
+    if mode != "persistent":
+        raise SystemExit("Unknown server storage mode. Choose Persistent or Sandbox.")
+
+    # Keep the same home across commits, separate from disposable build work.
+    identity = [req["repo"].lower(), str(Path(req["assets"]).resolve()), req["game"]]
+    key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:16]
+    root = Path.home() / ".local" / "share" / "proving-ground" / "servers"
+    home = root / f"pr-{int(req['pr'])}-port-{int(req['port'])}-{key}"
+    try:
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if home.is_symlink() or home.stat().st_uid != os.getuid() or not os.access(home, os.W_OK | os.X_OK):
+            raise PermissionError("Expected a writable directory owned by the SSH user")
+    except OSError as err:
+        raise SystemExit(f"Cannot use persistent server folder {home}: {err}. Check permissions or choose Sandbox.") from err
+    return home
+
+
 def main():
     if os.getuid() == 0:
         raise SystemExit("Choose a non-root SSH test account.")
@@ -201,6 +223,9 @@ def main():
     root = Path.home() / ".cache" / "proving-ground" / "servers"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=root, prefix="session-") as tmp:
+        home = server_home(req, Path(tmp))
+        mode = req.get("storage", "persistent")
+        print(f"Server storage: {mode} ({home})")
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
             try:
                 probe.bind(("0.0.0.0", req["port"]))
@@ -211,7 +236,7 @@ def main():
         print(f"Starting remote server on UDP {req['port']}...")
         supervise(["stdbuf", "-oL", "-eL", "./omohaaded",
                    "+set", "dedicated", "1", "+set", "com_target_game", req["game"],
-                   "+set", "fs_basepath", str(assets), "+set", "fs_homepath", tmp,
+                   "+set", "fs_basepath", str(assets), "+set", "fs_homepath", str(home),
                    "+set", "net_ip", "0.0.0.0", "+set", "net_port", str(req["port"]),
                    "+set", "sv_pure", "0", "+set", "sv_hostname", f"Proving Ground PR #{req['pr']}",
                    "+set", "g_gametype", str(req["gametype"]), "+map", req["map"]], binary)

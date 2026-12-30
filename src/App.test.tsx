@@ -335,6 +335,10 @@ describe("Proving Ground App click-through", () => {
     await user.selectOptions(await screen.findByLabelText("Launch mode"), "remote_server_and_client");
     const start = screen.getByRole("button", { name: "Start remote server + join" });
     expect(start).toBeDisabled();
+    const storage = screen.getByLabelText("Server storage");
+    expect(storage).toHaveValue("persistent");
+    await user.selectOptions(storage, "sandbox");
+    expect(screen.getByText(/temporary server folder/)).toBeInTheDocument();
     await user.type(screen.getByLabelText("SSH destination"), "qa@ubuntu");
     const setupCommand = screen.getByLabelText("First SSH connection");
     expect(setupCommand).toHaveValue("ssh -a -x -o ClearAllForwardings=yes qa@ubuntu true");
@@ -352,7 +356,7 @@ describe("Proving Ground App click-through", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(mockInvoke).toHaveBeenCalledWith("save_settings", {
       settings: expect.objectContaining({ remote: {
-        destination: "qa@ubuntu", ssh_port: 2222, assets_dir: "/srv/mohaa", game_host: "game.example.org",
+        storage: "sandbox", destination: "qa@ubuntu", ssh_port: 2222, assets_dir: "/srv/mohaa", game_host: "game.example.org",
       }}),
     });
     expect(mockInvoke).toHaveBeenCalledWith("start_test_session", {

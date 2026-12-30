@@ -7,6 +7,7 @@ export type BuildTarget = "server_and_client" | "server_only";
 export type TestVerdict = "passed" | "failed" | "comment";
 
 export interface RemoteSettings {
+  storage?: "persistent" | "sandbox";
   password_login?: boolean;
   destination: string;
   ssh_port: number | null;

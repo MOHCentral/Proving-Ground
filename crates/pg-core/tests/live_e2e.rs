@@ -437,6 +437,7 @@ async fn live_remote_client() {
     let req = LaunchRequest {
         remote: Some(RemoteServer {
             settings: RemoteSettings {
+                storage: pg_core::remote::ServerStorage::Sandbox,
                 password_login: password_file.is_some(),
                 destination: read("PG_SSH_TEST_TARGET"),
                 game_host: read("PG_SSH_TEST_HOST"),

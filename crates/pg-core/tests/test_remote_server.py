@@ -58,3 +58,31 @@ class RemoteProgressTests(unittest.TestCase):
             self.assertEqual(helper["build_jobs"](), 2)
             memory["cpu.max"] = "max 100000"
             self.assertEqual(helper["build_jobs"](), 4)
+
+
+class ServerStorageTests(unittest.TestCase):
+    def test_persistent_by_default_with_isolated_sandboxes(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(Path, "home", return_value=Path(tmp)):
+            req = dict(repo="MOHCentral/openmohaa", assets="/srv/mohaa", pr=289,
+                       port=12203, game="0", sha="a" * 40)
+            resolve = helper["server_home"]
+            with tempfile.TemporaryDirectory(dir=tmp) as work:
+                home = resolve(req, Path(work))
+                config = home / "main" / "admins.cfg"
+                config.parent.mkdir()
+                config.write_text("persistent fixture")
+                self.assertEqual(home.stat().st_mode & 0o077, 0)
+            with tempfile.TemporaryDirectory(dir=tmp) as work:
+                sandbox = resolve(dict(req, storage="sandbox"), Path(work))
+                self.assertEqual(sandbox, Path(work))
+                self.assertFalse((sandbox / "main" / "admins.cfg").exists())
+                (sandbox / "session.cfg").write_text("temporary")
+            self.assertFalse(sandbox.exists())
+            with tempfile.TemporaryDirectory(dir=tmp) as work:
+                self.assertEqual(resolve(dict(req, storage="persistent", sha="b" * 40), Path(work)), home)
+                self.assertEqual(config.read_text(), "persistent fixture")
+                for key, value in dict(repo="other/openmohaa", assets="/srv/other", pr=290,
+                                       port=12204, game="1").items():
+                    self.assertNotEqual(resolve({**req, key: value}, Path(work)), home)
+                with self.assertRaises(SystemExit):
+                    resolve(dict(req, storage="invalid"), Path(work))

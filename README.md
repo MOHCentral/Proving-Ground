@@ -61,6 +61,15 @@ If you see `No ED25519 host key is known` or `Host key verification failed`, the
 3. Choose **Start remote server + join**. Watch the Server log while Ubuntu fetches and verifies the commit, builds `omohaaded` and `game.so`, and loads the map. The local client joins when the server is ready.
 4. Type `status` in the console to check the players. **Stop session** closes the local client and stops the server. If SSH disconnects, the helper stops its own processes when it detects the closed connection.
 
+### Remote server storage
+
+Choose **Server storage** under **Remote Linux server**. Proving Ground saves your choice on launch. Local launches keep their existing isolated PR folders.
+
+- **Persistent** is the default for new and existing SSH profiles. Imported admins, bans and other files written to the game home survive Stop and updates to the same PR. Each repository, PR, game edition, remote game folder and UDP port gets a separate home under `~/.local/share/proving-ground/servers/` on the SSH account.
+- **Sandbox** uses a fresh temporary home and removes it on exit. Switching back to Persistent restores the previous home. Both modes can read the original game data. Sandbox isolates configuration changes, not executable code.
+
+Filter the Server console for `Server storage` to see the exact directory. For PR #289, `sv_admin_import admins.ini` writes hashed accounts to `main/admins.cfg` under that directory for Allied Assault. The original source stays in place. Verify the import with `sv_admin_list` after restarting, then remove any unneeded plaintext copy yourself. Old temporary homes already removed by earlier versions cannot be recovered.
+
 ### While the Linux server builds
 
 The first launch compiles the dedicated server on Linux. Proving Ground chooses up to four parallel jobs based on available CPUs and memory. When fewer than four jobs fit, the Release build skips link-time optimization to limit peak memory use. The progress bar counts finished build steps. A large compile or link can take much longer than other steps, so the percentage describes work completed, not an estimate of time remaining.
@@ -69,7 +78,7 @@ The first launch compiles the dedicated server on Linux. Proving Ground chooses 
 - **Server** reports progress roughly every two seconds while steps finish. During a long step, the Linux helper sends an update every ten seconds. These updates alone do not reset the timer. If they stop, check the SSH connection.
 - **Stop session** cancels a build. On timeout, check the Server log, free memory and disk space before retrying. The client joins automatically after the map loads. If it cannot connect, check the game address and UDP port from the tester's computer.
 
-Server binaries are cached by commit in `~/.cache/proving-ground/servers/` on the host. Each launch has a temporary game home that is removed on exit. Local extra server arguments are not forwarded. Remote session logs are excluded from GitHub reports. To include logs from a later local test, clear the console after stopping the remote session.
+Server binaries are cached by commit in `~/.cache/proving-ground/servers/` on the host. Local extra server arguments are not forwarded. Remote session logs are excluded from GitHub reports. To include logs from a later local test, clear the console after stopping the remote session.
 
 ## Server console and logs
 

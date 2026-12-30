@@ -525,6 +525,17 @@ export function LaunchDeck({
       {remoteMode && (
         <fieldset className="remote-profile" disabled={forgetting || stopping || launching || isSessionForThisPr}>
           <legend>Remote Linux server</legend>
+          <label className="field">
+            <span className="field-label">Server storage</span>
+            <select className="select" value={profile.storage ?? "persistent"}
+              onChange={(e) => setRemote({ storage: e.target.value === "sandbox" ? "sandbox" : "persistent" })}>
+              <option value="persistent">Persistent</option>
+              <option value="sandbox">Sandbox</option>
+            </select>
+          </label>
+          <p>{profile.storage === "sandbox"
+            ? "Uses a temporary server folder. Stop deletes session changes and leaves persistent settings untouched."
+            : "Keeps imported admins and settings across restarts and updates to this PR. The Server log shows the folder."}</p>
           <div className="remote-fields">
             <label className="field">
               <span className="field-label">SSH login</span>
