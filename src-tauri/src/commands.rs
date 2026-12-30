@@ -694,11 +694,20 @@ pub async fn clear_pr_cache(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+// Kept separate from StartSessionInput and AppSettings so it cannot be saved or debug-printed.
+#[derive(Deserialize)]
+pub struct SshLogin {
+    destination: String,
+    ssh_port: Option<u16>,
+    password: String,
+}
+
 #[tauri::command]
 pub async fn start_test_session(
     app: AppHandle,
     state: State<'_, AppState>,
     input: StartSessionInput,
+    ssh_login: Option<SshLogin>,
 ) -> Result<SessionSnapshot, String> {
     let settings = state.settings.read().await.clone();
     let assets_dir = PathBuf::from(settings.mohaa_assets_dir.trim());
@@ -758,11 +767,37 @@ pub async fn start_test_session(
     };
 
     let app_log = app.clone();
-    state
-        .session
-        .start_session(req, move |event| emit_log(&app_log, event))
-        .await
-        .map_err(|e| e.to_string())
+    let on_log = move |event| emit_log(&app_log, event);
+    if let Some(login) = ssh_login {
+        if !req.remote.as_ref().is_some_and(|r| {
+            r.settings.destination == login.destination
+                && r.settings.ssh_port == login.ssh_port
+                && r.settings.password_login
+        }) {
+            return Err("The SSH destination changed. Enter the password again.".into());
+        }
+        let credentials = pg_core::password_ssh::PasswordLogin {
+            password: login.password,
+            confirm: Box::new(move |prompt| {
+                app.dialog()
+                    .message(prompt)
+                    .title("Verify SSH server")
+                    .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
+                    .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancelCustom(
+                        "Trust server".into(),
+                        "Cancel".into(),
+                    ))
+                    .blocking_show()
+            }),
+        };
+        state
+            .session
+            .start_with_password(req, on_log, credentials)
+            .await
+    } else {
+        state.session.start_session(req, on_log).await
+    }
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

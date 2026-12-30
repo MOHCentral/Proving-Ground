@@ -10,6 +10,7 @@ pub mod error;
 pub mod github;
 pub mod linux_export;
 pub mod local_build;
+pub mod password_ssh;
 pub mod remote;
 pub mod review_format;
 pub mod runner;

@@ -29,10 +29,23 @@ sudo apt install openssh-server python3 ca-certificates git cmake ninja-build bu
 ```
 
 - Put your own game files on both machines. For example, if the host has `/srv/mohaa/main/`, the remote folder is `/srv/mohaa`. Include `mainta/` or `maintt/` for the expansions. Proving Ground does not upload game data.
-- On the desktop, set up OpenSSH key authentication, verify the host fingerprint with the administrator and confirm `ssh -o BatchMode=yes tester@ubuntu` works without prompting. Use your SSH config for aliases and custom keys. Proving Ground uses your SSH client and does not ask for passwords.
 - The game listens on IPv4 interfaces. Allow only your testers to reach the game UDP port (default `12203`) through the firewall or VPN. SSH carries the console and build logs. Gameplay goes directly over UDP.
 
 ### First SSH connection
+
+Choose **Linux server (SSH) + local client** and select an **SSH login** method. The app remembers the host, account, port and folder.
+
+#### Password
+
+1. Enter the Ubuntu hostname or IP address, non-root username and SSH password. Use the SSH port configured on the server (default `22`). Enter the remote MOHAA folder, for example `/srv/mohaa`.
+2. Click **Start remote server + join**. For a new host, compare the displayed fingerprint with the administrator's copy before clicking **Trust server**. Cancel if they differ. The app checks saved keys on later launches and stops if the key changes.
+3. Enter the password again for each new launch. Proving Ground clears the field when you launch and keeps the password out of saved settings, commands, logs and PR reports.
+
+Password mode connects directly to the host without a terminal or a local OpenSSH installation. The Ubuntu account must support SSH password authentication. Use **OpenSSH key** for key-only servers, SSH config aliases and jump hosts.
+
+#### OpenSSH key
+
+Set up key authentication in your desktop SSH client. Confirm that `ssh -o BatchMode=yes tester@ubuntu true` works without prompting. Substitute your own account and host.
 
 If you see `No ED25519 host key is known` or `Host key verification failed`, the SSH client needs to verify the server before the build can start.
 
@@ -44,7 +57,7 @@ If you see `No ED25519 host key is known` or `Host key verification failed`, the
 ### Start a session
 
 1. Select the PR and **Linux server (SSH) + local client** under **Launch mode**. Prepare a full client build using **Build locally** or **Download CI build**.
-2. Enter the SSH destination, optional SSH port and remote folder. Set **Game address** to the reachable IP or DNS name if the SSH alias differs from the game address.
+2. Select your SSH login method, fill in the connection details and set the remote folder. Set **Game address** to the reachable IP or DNS name if the SSH alias differs from the game address.
 3. Choose **Start remote server + join**. Watch the Server log while Ubuntu fetches and verifies the commit, builds `omohaaded` and `game.so`, and loads the map. The local client joins when the server is ready.
 4. Type `status` in the console to check the players. **Stop session** closes the local client and stops the server. If SSH disconnects, the helper stops its own processes when it detects the closed connection.
 

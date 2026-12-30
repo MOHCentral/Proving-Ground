@@ -9,10 +9,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::password_ssh::PasswordLogin;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::ChildStdin;
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, Notify};
 
@@ -530,13 +530,107 @@ pub fn spawn_minimize_helper(pid: u32) {
     }
 }
 
+enum Server {
+    Process(Child),
+    Ssh(tokio::task::JoinHandle<()>),
+}
+
+impl Server {
+    fn try_wait(&mut self) -> std::io::Result<Option<String>> {
+        match self {
+            Self::Process(child) => Ok(child.try_wait()?.map(|s| s.to_string())),
+            Self::Ssh(task) => Ok(task.is_finished().then(|| "SSH disconnected".into())),
+        }
+    }
+
+    fn terminate(&mut self) {
+        match self {
+            Self::Process(child) => {
+                let _ = child.start_kill();
+            }
+            Self::Ssh(task) => task.abort(),
+        }
+    }
+
+    async fn stop(&mut self, timeout: Duration) {
+        match self {
+            Self::Process(child) => {
+                if tokio::time::timeout(timeout, child.wait()).await.is_err() {
+                    let _ = child.kill().await;
+                }
+            }
+            Self::Ssh(task) => {
+                if tokio::time::timeout(timeout, &mut *task).await.is_err() {
+                    task.abort();
+                    let _ = task.await;
+                }
+            }
+        }
+    }
+}
+
+type ServerInput = Box<dyn tokio::io::AsyncWrite + Send + Unpin>;
+type ServerOutput = Box<dyn tokio::io::AsyncRead + Send + Unpin>;
+
+struct ServerPipes {
+    server: Server,
+    stdin: Option<ServerInput>,
+    stdout: ServerOutput,
+    stderr: ServerOutput,
+}
+
+impl ServerPipes {
+    fn password(remote: crate::remote::RemoteServer, login: PasswordLogin) -> Self {
+        let (local, console) = tokio::io::duplex(65536);
+        let (stdout, stdin) = tokio::io::split(local);
+        let (stderr, mut errors) = tokio::io::duplex(65536);
+        let task = tokio::spawn(async move {
+            if let Err(e) = crate::password_ssh::serve(remote, login, console, &mut errors).await {
+                let message = match e {
+                    PgError::Launch(message) => message,
+                    other => other.to_string(),
+                };
+                let _ = errors.write_all(format!("{message}\n").as_bytes()).await;
+            }
+        });
+        Self {
+            server: Server::Ssh(task),
+            stdin: Some(Box::new(stdin)),
+            stdout: Box::new(stdout),
+            stderr: Box::new(stderr),
+        }
+    }
+
+    fn process(mut cmd: Command, remote: bool) -> PgResult<Self> {
+        cmd.stdin(if cfg!(windows) && !remote {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
+        let mut child = cmd
+            .spawn()
+            .map_err(|err| PgError::Launch(format!("Failed to launch dedicated server: {err}")))?;
+        Ok(Self {
+            stdin: child.stdin.take().map(|pipe| Box::new(pipe) as ServerInput),
+            stdout: Box::new(child.stdout.take().expect("piped server stdout")),
+            stderr: Box::new(child.stderr.take().expect("piped server stderr")),
+            server: Server::Process(child),
+        })
+    }
+}
+
 struct ActiveSession {
     request: LaunchRequest,
     port: u16,
     rcon_password: String,
     on_log: Arc<dyn Fn(LogEvent) + Send + Sync>,
-    server: Option<Child>,
-    server_stdin: Option<ChildStdin>,
+    server: Option<Server>,
+    server_stdin: Option<ServerInput>,
     server_ready: bool,
     clients: Vec<Child>,
 }
@@ -566,7 +660,9 @@ impl SessionManager {
         if let Some(child) = sess.server.as_mut() {
             if let Ok(None) = child.try_wait() {
                 server_running = true;
-                server_pid = child.id();
+                if let Server::Process(child) = child {
+                    server_pid = child.id();
+                }
             } else if sess.request.remote.is_some() && self.starting.try_lock().is_err() {
                 // Leave the exit status for the startup waiter even when a UI poll wins the race.
                 return SessionSnapshot::default();
@@ -629,7 +725,33 @@ impl SessionManager {
             .as_ref()
             .map(crate::remote::RemoteServer::command)
             .transpose()?;
-        self.start_with_command(req, on_log, remote_cmd).await
+        self.start_with_command(req, on_log, remote_cmd, None).await
+    }
+
+    /// Starts a remote session using a one-time SSH password.
+    ///
+    /// # Errors
+    /// Returns an error if the profile, login, or server startup fails.
+    pub async fn start_with_password<F>(
+        &self,
+        req: LaunchRequest,
+        on_log: F,
+        login: PasswordLogin,
+    ) -> PgResult<SessionSnapshot>
+    where
+        F: Fn(LogEvent) + Send + Sync + 'static,
+    {
+        let remote = req
+            .remote
+            .as_ref()
+            .filter(|r| r.settings.password_login)
+            .ok_or_else(|| PgError::Config("Select SSH password login first.".into()))?;
+        remote.validate()?;
+        if login.password.is_empty() {
+            return Err(PgError::Config("Enter the SSH password.".into()));
+        }
+        self.start_with_command(req, on_log, None, Some(login))
+            .await
     }
 
     #[allow(clippy::too_many_lines)]
@@ -638,6 +760,7 @@ impl SessionManager {
         req: LaunchRequest,
         on_log: F,
         remote_cmd: Option<Command>,
+        login: Option<PasswordLogin>,
     ) -> PgResult<SessionSnapshot>
     where
         F: Fn(LogEvent) + Send + Sync + 'static,
@@ -702,13 +825,22 @@ impl SessionManager {
         if req.mode == LaunchMode::ClientOnly {
             *self.inner.lock().await = Some(session);
         } else {
-            let mut cmd = if let Some(ssh) = remote_cmd {
+            let ServerPipes {
+                server,
+                mut stdin,
+                stdout,
+                stderr,
+            } = if let Some(target) = &req.remote {
                 on_log(LogEvent {
                     source: "server".into(),
                     stream: "system".into(),
                     line: format!("Connecting over SSH for PR #{}...", req.pr_number),
                 });
-                ssh
+                if let Some(login) = login {
+                    ServerPipes::password(target.clone(), login)
+                } else {
+                    ServerPipes::process(remote_cmd.expect("validated SSH command"), true)?
+                }
             } else {
                 let server_args = build_server_args_with_rcon(&req, port, Some(&rcon_password));
                 on_log(LogEvent {
@@ -723,25 +855,9 @@ impl SessionManager {
                 let mut local = Command::new(&req.binaries.server_bin);
                 configure_shared_library_env(&mut local, &req.binaries, None);
                 local.args(&server_args);
-                local
+                ServerPipes::process(local, false)?
             };
-            cmd.stdin(if cfg!(windows) && !remote {
-                Stdio::null()
-            } else {
-                Stdio::piped()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
 
-            #[cfg(windows)]
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-
-            let mut child = cmd.spawn().map_err(|err| {
-                PgError::Launch(format!("Failed to launch dedicated server: {err}"))
-            })?;
-
-            let mut stdin = child.stdin.take();
             if let (Some(remote), Some(pipe)) = (&req.remote, &mut stdin) {
                 // A failed SSH handshake can close stdin before the request is written.
                 // Still drain stderr so we can report the cause instead of a broken pipe.
@@ -750,28 +866,13 @@ impl SessionManager {
                     .await
                     .err();
             }
-            let stdout = child.stdout.take();
-            let stderr = child.stderr.take();
-
-            let server_id = child.id();
-            session.server = Some(child);
+            session.server = Some(server);
             session.server_stdin = stdin;
             *self.inner.lock().await = Some(session);
-            if let Some(out) = stdout {
+            for (stream, name) in [(stdout, "stdout"), (stderr, "stderr")] {
                 readers.push(spawn_server_log_reader(
-                    out,
-                    "stdout",
-                    server_id,
-                    self.inner.clone(),
-                    self.ready_notify.clone(),
-                    on_log.clone(),
-                ));
-            }
-            if let Some(err) = stderr {
-                readers.push(spawn_server_log_reader(
-                    err,
-                    "stderr",
-                    server_id,
+                    stream,
+                    name,
                     self.inner.clone(),
                     self.ready_notify.clone(),
                     on_log.clone(),
@@ -1010,11 +1111,7 @@ impl SessionManager {
             } else {
                 Duration::from_millis(1200)
             };
-            let exited = tokio::time::timeout(timeout, server.wait()).await;
-            if exited.is_err() {
-                let _ = server.kill().await;
-                let _ = server.wait().await;
-            }
+            server.stop(timeout).await;
         }
     }
 
@@ -1027,7 +1124,7 @@ impl SessionManager {
                 let _ = client.start_kill();
             }
             if let Some(mut server) = sess.server.take() {
-                let _ = server.start_kill();
+                server.terminate();
             }
         }
     }
@@ -1078,7 +1175,6 @@ fn record_startup_line(summary: &mut String, line: &str) {
 fn spawn_server_log_reader<R>(
     stream: R,
     stream_name: &'static str,
-    server_id: Option<u32>,
     inner_ref: Arc<Mutex<Option<ActiveSession>>>,
     notify_ref: Arc<Notify>,
     on_log: Arc<dyn Fn(LogEvent) + Send + Sync>,
@@ -1101,7 +1197,8 @@ where
                 ready = true;
                 let mut guard = inner_ref.lock().await;
                 if let Some(s) = guard.as_mut()
-                    && s.server.as_ref().and_then(Child::id) == server_id
+                    && s.server.is_some()
+                    && Arc::ptr_eq(&s.on_log, &on_log)
                 {
                     s.server_ready = true;
                 }
@@ -1257,6 +1354,7 @@ mod tests {
         let mut req = sample_req();
         let remote = crate::remote::RemoteServer {
             settings: crate::remote::RemoteSettings {
+                password_login: false,
                 destination: "tester@build-host".into(),
                 ssh_port: Some(2222),
                 assets_dir: "/srv/Game Data".into(),
@@ -1375,7 +1473,7 @@ mod tests {
         }
         let manager = SessionManager::new();
         let err = manager
-            .start_with_command(req, |_| {}, Some(ssh))
+            .start_with_command(req, |_| {}, Some(ssh), None)
             .await
             .unwrap_err();
         assert!(
@@ -1490,6 +1588,13 @@ mod tests {
             assert_ne!(fallback, DEFAULT_SERVER_PORT);
             drop(holder);
 
+            // Concurrent process launches can briefly retain the descriptor across fork/exec.
+            let deadline = std::time::Instant::now() + Duration::from_secs(1);
+            while UdpSocket::bind(("0.0.0.0", DEFAULT_SERVER_PORT)).is_err()
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             assert_eq!(
                 select_server_port(None).expect("default when free"),
                 DEFAULT_SERVER_PORT

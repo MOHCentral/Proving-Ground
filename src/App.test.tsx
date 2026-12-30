@@ -315,7 +315,7 @@ describe("Proving Ground App click-through", () => {
     const consoleTabs = within(screen.getByRole("group", { name: /Console source filter/i }));
     await user.click(consoleTabs.getByRole("button", { name: "Build" }));
     await user.click(start);
-    expect(consoleTabs.getByRole("button", { name: "Server" })).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(consoleTabs.getByRole("button", { name: "Server" })).toHaveAttribute("aria-pressed", "true"));
     expect(await screen.findByRole("alert")).toHaveTextContent("Host key verification failed.");
     expect(setupCommand).toHaveValue("ssh -a -x -o ClearAllForwardings=yes -p 2222 qa@ubuntu true");
     hostKnown = true;
@@ -332,6 +332,53 @@ describe("Proving Ground App click-through", () => {
     });
     expect(await screen.findByText("Running on game.example.org:12203")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Stop session" })).toBeEnabled();
+  });
+
+  it("uses a one-launch password without saving it or falling back to key login", async () => {
+    const user = userEvent.setup();
+    const previous = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_pr_detail") return [sampleDetail, {
+        pr_number: samplePr.number, head_sha: samplePr.head_sha, source: "local_cmake",
+        binaries: { client_bin: "openmohaa", server_bin: "omohaaded" },
+      }];
+      if (cmd === "start_test_session") throw new Error("SSH login failed.");
+      return previous(cmd);
+    });
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: /#278/i }));
+    await user.selectOptions(await screen.findByLabelText("Launch mode"), "remote_server_and_client");
+    await user.selectOptions(screen.getByLabelText("SSH login"), "password");
+    const start = screen.getByRole("button", { name: "Start remote server + join" });
+    const password = screen.getByLabelText("SSH password");
+    expect(password).toHaveAttribute("type", "password");
+    await user.type(screen.getByLabelText("SSH host"), "ubuntu.example.org");
+    await user.type(screen.getByLabelText("SSH username"), "root");
+    await user.type(screen.getByLabelText("Remote MOHAA folder"), "/srv/mohaa");
+    await user.type(password, "discard");
+    expect(start).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent("non-root");
+    await user.clear(screen.getByLabelText("SSH username"));
+    await user.type(screen.getByLabelText("SSH username"), "tester");
+    expect(password).toHaveValue("");
+    expect(start).toBeDisabled();
+    expect(screen.queryByLabelText("First SSH connection")).not.toBeInTheDocument();
+    const secret = " test-only & stuff ";
+    await user.type(password, secret);
+    await user.click(start);
+    expect(await screen.findByRole("alert")).toHaveTextContent("SSH login failed.");
+    expect(password).toHaveValue("");
+    expect(start).toBeDisabled();
+    const saved = mockInvoke.mock.calls.filter(([cmd]) => cmd === "save_settings");
+    expect(saved).toHaveLength(1);
+    expect(JSON.stringify(saved)).not.toContain(secret);
+    expect(saved[0][1].settings.remote).toMatchObject({
+      destination: "tester@ubuntu.example.org", password_login: true,
+    });
+    expect(mockInvoke).toHaveBeenCalledWith("start_test_session", {
+      input: expect.objectContaining({ mode: "remote_server_and_client" }),
+      sshLogin: { destination: "tester@ubuntu.example.org", ssh_port: null, password: secret },
+    });
   });
 
   it("exports the exact PR revision without creating a local launch target", async () => {

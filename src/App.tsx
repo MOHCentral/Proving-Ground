@@ -346,7 +346,7 @@ export function App() {
     }
   };
 
-  const handleLaunch = async () => {
+  const handleLaunch = async (password?: string) => {
     if (!prDetail) {
       return;
     }
@@ -383,6 +383,10 @@ export function App() {
         start_minimized: launchConfig.startMinimized,
         extra_server_cvars: settings.extra_server_cvars,
         extra_client_cvars: settings.extra_client_cvars,
+      }, password === undefined ? undefined : {
+        destination: launchConfig.remote.destination.trim(),
+        ssh_port: launchConfig.remote.ssh_port,
+        password,
       });
       setSession(snap);
     } catch (err) {
@@ -613,7 +617,7 @@ export function App() {
                   onExportLinux={() => void handleLinuxExport()}
                   linuxArchive={linuxArchive?.sha === prDetail.summary.head_sha ? linuxArchive.path : null}
                   onCancelPrepare={() => void cancelPrepareBuild()}
-                  onLaunch={() => void handleLaunch()}
+                  onLaunch={(password) => void handleLaunch(password)}
                   onLaunchExtraClient={() => void handleLaunchExtraClient()}
                   onStopSession={() => void handleStopSession()}
                   onOpenAuth={() => setAuthModalOpen(true)}

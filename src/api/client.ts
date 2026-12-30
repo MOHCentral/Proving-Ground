@@ -156,9 +156,9 @@ export async function startTestSession(input: {
   start_minimized: boolean;
   extra_server_cvars: string;
   extra_client_cvars: string;
-}): Promise<SessionSnapshot> {
+}, sshLogin?: { destination: string; ssh_port: number | null; password: string }): Promise<SessionSnapshot> {
   requireTauri();
-  return invoke<SessionSnapshot>("start_test_session", { input });
+  return invoke<SessionSnapshot>("start_test_session", sshLogin ? { input, sshLogin } : { input });
 }
 
 export async function launchExtraClient(nameSuffix?: string): Promise<SessionSnapshot> {

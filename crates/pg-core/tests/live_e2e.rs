@@ -429,6 +429,7 @@ async fn live_openmohaa_rcon_console_command() {
 async fn live_remote_client() {
     use pg_core::remote::{RemoteServer, RemoteSettings};
     let read = |key| std::env::var(key).expect(key);
+    let password_file = std::env::var_os("PG_SSH_TEST_PASSWORD_FILE");
     let client = PathBuf::from(read("PG_SSH_TEST_CLIENT"));
     let dir = client.parent().unwrap().to_path_buf();
     let sandbox = tempdir().unwrap();
@@ -436,10 +437,13 @@ async fn live_remote_client() {
     let req = LaunchRequest {
         remote: Some(RemoteServer {
             settings: RemoteSettings {
+                password_login: password_file.is_some(),
                 destination: read("PG_SSH_TEST_TARGET"),
                 game_host: read("PG_SSH_TEST_HOST"),
                 assets_dir: read("PG_SSH_TEST_ASSETS"),
-                ssh_port: None,
+                ssh_port: std::env::var("PG_SSH_TEST_SSH_PORT")
+                    .ok()
+                    .map(|s| s.parse().unwrap()),
             },
             repository: "MOHCentral/openmohaa".into(),
             sha: read("PG_SSH_TEST_SHA"),
@@ -466,15 +470,26 @@ async fn live_remote_client() {
     };
     let logs = Arc::new(Mutex::new(Vec::new()));
     let output = logs.clone();
-    let snap = manager
-        .start_session(req, move |ev| {
-            eprintln!("[{}] {}", ev.source, ev.line);
-            if ev.source == "server" {
-                output.lock().unwrap().push(ev.line);
-            }
-        })
-        .await
-        .unwrap();
+    let on_log = move |ev: pg_core::runner::LogEvent| {
+        eprintln!("[{}] {}", ev.source, ev.line);
+        if ev.source == "server" {
+            output.lock().unwrap().push(ev.line);
+        }
+    };
+    let snap = if let Some(path) = password_file {
+        let fingerprint = read("PG_SSH_TEST_FINGERPRINT");
+        let login = pg_core::password_ssh::PasswordLogin {
+            password: std::fs::read_to_string(path)
+                .unwrap()
+                .trim_end_matches(['\r', '\n'])
+                .into(),
+            confirm: Box::new(move |prompt| prompt.lines().any(|line| line == fingerprint)),
+        };
+        manager.start_with_password(req, on_log, login).await
+    } else {
+        manager.start_session(req, on_log).await
+    }
+    .unwrap();
     let entered = || {
         logs.lock()
             .unwrap()

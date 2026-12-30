@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+import { useState } from "react";
 import { formatBytesMb, formatShortSha } from "../lib/markdown";
 import {
   GAMETYPE_OPTIONS,
@@ -48,7 +49,7 @@ interface LaunchDeckProps {
   onExportLinux: () => void;
   linuxArchive: string | null;
   onCancelPrepare: () => void;
-  onLaunch: () => void;
+  onLaunch: (password?: string) => void;
   onLaunchExtraClient: () => void;
   onStopSession: () => void;
   onOpenAuth: () => void;
@@ -87,15 +88,21 @@ export function LaunchDeck({
   const matchingArtifact = ci.matching_artifact;
   const remoteMode = launchConfig.mode === "remote_server_and_client";
   const profile = launchConfig.remote;
-  const setRemote = (patch: Partial<RemoteSettings>) =>
+  const [password, setPassword] = useState("");
+  const passwordMode = remoteMode && profile.password_login;
+  const setRemote = (patch: Partial<RemoteSettings>) => {
+    if ("password_login" in patch || "destination" in patch || "ssh_port" in patch) setPassword("");
     onChangeConfig({ remote: { ...profile, ...patch } });
+  };
   const destination = profile.destination.trim();
+  const [user, host] = destination.includes("@") ? destination.split("@") : ["", destination];
+  const rootLogin = user === "root";
   const validSsh = /^[a-z0-9_.][a-z0-9_.-]*(@[a-z0-9_.][a-z0-9_.-]*)?$/i.test(destination) &&
     destination.split("@").every((part) => part !== "." && part !== "..") &&
     (profile.ssh_port === null || (Number.isInteger(profile.ssh_port) && profile.ssh_port >= 1 && profile.ssh_port <= 65535));
   const sshPort = profile.ssh_port === null ? "" : ` -p ${profile.ssh_port}`;
   const invalidRemote = remoteMode && (
-    !validSsh ||
+    !validSsh || rootLogin || (passwordMode && (!user || !password)) ||
     (profile.game_host.trim() !== "" && !/^[a-z0-9_.][a-z0-9_.-]*$/i.test(profile.game_host.trim())) ||
     !profile.assets_dir.trim().startsWith("/") ||
     (launchConfig.port !== "" && (Number(launchConfig.port) < 1 || Number(launchConfig.port) > 65535)));
@@ -179,7 +186,10 @@ export function LaunchDeck({
                   type="button"
                   className="btn btn-primary"
                   disabled={launching || !assetsValid || needsFullBuildForMode || invalidRemote}
-                  onClick={onLaunch}
+                  onClick={() => {
+                    onLaunch(passwordMode ? password : undefined);
+                    setPassword("");
+                  }}
                 >
                   {launching
                     ? "Starting"
@@ -312,6 +322,7 @@ export function LaunchDeck({
             value={launchConfig.mode}
             disabled={launching || isSessionForThisPr}
             onChange={(e) => {
+              setPassword("");
               const mode = e.target.value as LaunchMode;
               onChangeConfig(mode === "remote_server_and_client"
                 ? { mode, buildTarget: "server_and_client" } : { mode });
@@ -392,14 +403,44 @@ export function LaunchDeck({
           <legend>Remote Linux server</legend>
           <div className="remote-fields">
             <label className="field">
+              <span className="field-label">SSH login</span>
+              <select className="select" value={passwordMode ? "password" : "key"}
+                onChange={(e) => setRemote({ password_login: e.target.value === "password" })}>
+                <option value="key">OpenSSH key</option>
+                <option value="password">Password</option>
+              </select>
+            </label>
+            {passwordMode ? <>
+              <label className="field">
+                <span className="field-label">SSH host</span>
+                <input className="input mono" value={host} placeholder="IP address or hostname"
+                  onChange={(e) => {
+                    const value = e.target.value.trim();
+                    setRemote({ destination: value.includes("@") ? value : user + "@" + value });
+                  }} />
+              </label>
+              <label className="field">
+                <span className="field-label">SSH username</span>
+                <input className="input mono" value={user} placeholder="tester" autoComplete="off"
+                  onChange={(e) => {
+                    const value = e.target.value.trim();
+                    if (!value.includes("@")) setRemote({ destination: value + "@" + host });
+                  }} />
+              </label>
+              <label className="field">
+                <span className="field-label">SSH password</span>
+                <input className="input" type="password" autoComplete="off" value={password}
+                  placeholder="For this launch only" onChange={(e) => setPassword(e.target.value)} />
+              </label>
+            </> : <label className="field">
               <span className="field-label">SSH destination</span>
               <input className="input mono" value={profile.destination}
                 placeholder="tester@ubuntu or SSH alias"
                 onChange={(e) => setRemote({ destination: e.target.value })} />
-            </label>
+            </label>}
             <label className="field">
               <span className="field-label">SSH port</span>
-              <input className="input mono" inputMode="numeric" placeholder="SSH config"
+              <input className="input mono" inputMode="numeric" placeholder={passwordMode ? "22" : "SSH config"}
                 value={profile.ssh_port ?? ""}
                 onChange={(e) => {
                   const value = e.target.value.replace(/[^0-9]/g, "");
@@ -417,7 +458,10 @@ export function LaunchDeck({
                 onChange={(e) => setRemote({ game_host: e.target.value })} />
             </label>
           </div>
-          {validSsh && (
+          {rootLogin && <p role="alert">Use a non-root Ubuntu test account.</p>}
+          {passwordMode && <p>Use a server that accepts SSH passwords. Verify its fingerprint when prompted.
+            Your password is cleared on launch and never saved.</p>}
+          {!passwordMode && validSsh && !rootLogin && (
             <div className="field ssh-setup">
               <label className="field-label" htmlFor="ssh-setup">First SSH connection</label>
               <input id="ssh-setup" className="input mono" readOnly aria-describedby="ssh-setup-hint"
@@ -427,9 +471,10 @@ export function LaunchDeck({
               <span id="ssh-setup-hint">Run once in PowerShell or Terminal. Accept only if the fingerprint matches the one from your administrator.</span>
             </div>
           )}
-          <p>Use a trusted public PR and a non-root test account with SSH key access. The remote folder must
-            contain main/. The client connects directly over UDP. For an SSH alias, enter the reachable game address.</p>
-          <p>Connection settings are saved on launch. Server logs and commands use SSH. Local server arguments stay local.{" "}
+          <p>Use a trusted public PR and a non-root test account. The remote folder must
+            contain main/. The client connects directly over UDP.{" "}
+            {!passwordMode && "For an SSH alias, enter the reachable game address."}</p>
+          <p>Host and account settings are saved on launch. Server logs and commands use SSH. Local server arguments stay local.{" "}
             <button type="button" className="btn btn-sm" onClick={onRemoteHelp}>Ubuntu setup</button>
           </p>
         </fieldset>
