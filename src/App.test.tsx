@@ -284,6 +284,34 @@ describe("Proving Ground App click-through", () => {
     errorSpy.mockRestore();
   });
 
+  it("finishes local preparation and points to the separate SSH launch", async () => {
+    const user = userEvent.setup();
+    const previous = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "prepare_pr_build") return {
+        pr_number: samplePr.number, head_sha: samplePr.head_sha, source: "local_cmake",
+        binaries: { client_bin: "openmohaa.exe", server_bin: "omohaaded.exe" },
+      };
+      return previous(cmd);
+    });
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: /#278/i }));
+    await user.selectOptions(await screen.findByLabelText("Launch mode"), "remote_server_and_client");
+    await user.click(screen.getByRole("button", { name: "Prepare local client" }));
+    expect(await screen.findByText(/Local client ready/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Prepare local client" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+    const start = screen.getByRole("button", { name: "Start remote server + join" });
+    expect(start).toBeDisabled();
+    expect(screen.getByText("Enter the SSH destination.")).toBeInTheDocument();
+    await user.type(screen.getByLabelText("SSH destination"), "qa@ubuntu");
+    expect(screen.getByText(/Enter the remote MOHAA folder/)).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Remote MOHAA folder"), "/srv/mohaa");
+    expect(start).toBeEnabled();
+    expect(screen.getByText(/Click Start remote server/)).toBeInTheDocument();
+    expect(mockInvoke.mock.calls.some(([cmd]) => cmd === "start_test_session")).toBe(false);
+  });
+
   it("configures SSH separately from the game address and joins with the local client", async () => {
     const user = userEvent.setup();
     const previous = mockInvoke.getMockImplementation()!;
@@ -358,6 +386,9 @@ describe("Proving Ground App click-through", () => {
     expect(bar).toHaveAttribute("aria-valuemax", "351");
     expect(screen.getByText(/134 of 351 steps complete/)).toHaveTextContent("21:04 elapsed · 19:38 until timeout");
     expect(screen.getByText(/Last step 22s ago/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Build" }));
+    await user.click(screen.getByRole("button", { name: /View Linux progress/ }));
+    expect(screen.getByRole("button", { name: "Server" })).toHaveAttribute("aria-pressed", "true");
     await user.click(screen.getByRole("button", { name: "Stop session" }));
     expect(mockInvoke).toHaveBeenCalledWith("stop_test_session");
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
@@ -392,6 +423,8 @@ describe("Proving Ground App click-through", () => {
     expect(password).toHaveValue("");
     expect(start).toBeDisabled();
     expect(screen.queryByLabelText("First SSH connection")).not.toBeInTheDocument();
+    expect(screen.getByText("Enter your SSH password for this launch.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Prepare local client" })).not.toBeInTheDocument();
     const secret = " test-only & stuff ";
     await user.type(password, secret);
     await user.click(start);

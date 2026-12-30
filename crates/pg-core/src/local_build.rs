@@ -362,19 +362,6 @@ where
     L: Fn(&str) + Send + Sync + 'static,
     P: Fn(&str, Option<f64>) + Send + Sync,
 {
-    let git_bin = check_tool_exists(
-        "git",
-        "Install Git for Windows (or add git.exe to PATH) and retry.",
-    )?;
-    let cmake_bin = check_tool_exists(
-        "cmake",
-        "Install CMake 3.25+ and make sure it is available in PATH.",
-    )?;
-    #[cfg(windows)]
-    let mut path_env = env_path::augmented_path_env();
-    #[cfg(not(windows))]
-    let path_env = env_path::augmented_path_env();
-
     let sha_short = short_sha(&req.head_sha);
     let build_dir = local_build_dir(
         &req.cache_dir,
@@ -390,12 +377,25 @@ where
     // Reuse previously built binaries for this exact PR commit and target if present.
     if let Ok(existing) = locate_for_target(&build_dir) {
         on_log(&format!(
-            "Reusing cached local build for PR #{} ({sha_short}).",
+            "Local build ready for PR #{} ({sha_short}) from cache. Choose a launch mode and press Start in Test Session.",
             req.pr_number
         ));
-        on_progress("Using cached local build", Some(100.0));
+        on_progress("Local build ready from cache", Some(100.0));
         return Ok(existing);
     }
+
+    let git_bin = check_tool_exists(
+        "git",
+        "Install Git for Windows (or add git.exe to PATH) and retry.",
+    )?;
+    let cmake_bin = check_tool_exists(
+        "cmake",
+        "Install CMake 3.25+ and make sure it is available in PATH.",
+    )?;
+    #[cfg(windows)]
+    let mut path_env = env_path::augmented_path_env();
+    #[cfg(not(windows))]
+    let path_env = env_path::augmented_path_env();
 
     let remote_url = format!("https://github.com/{}/{}.git", req.owner, req.repo);
     let repo_dir = match &req.local_repo_override {
@@ -628,6 +628,7 @@ where
 
     on_progress("Locating built binaries...", Some(95.0));
     let bins = locate_for_target(&build_dir)?;
+    on_log("Local build finished. Choose a launch mode and press Start in Test Session.");
     on_progress("Local build ready", Some(100.0));
     Ok(bins)
 }
@@ -807,6 +808,40 @@ mod tests {
         let incomplete = tempdir().expect("incomplete tempdir");
         std::fs::write(incomplete.path().join("win_bison.exe"), b"b").expect("write bison only");
         assert_eq!(locate_win_flex_bison_in_dir(incomplete.path()), None);
+    }
+
+    #[tokio::test]
+    async fn cached_client_is_ready_without_running_a_build() {
+        let cache = tempdir().unwrap();
+        let req = LocalBuildRequest {
+            owner: "MOHCentral".into(),
+            repo: "openmohaa".into(),
+            pr_number: 289,
+            head_sha: "744df425".into(),
+            cache_dir: cache.path().into(),
+            local_repo_override: None,
+            github_token: None,
+            build_target: BuildTarget::ServerAndClient,
+        };
+        let dir = local_build_dir(cache.path(), req.pr_number, &req.head_sha, req.build_target);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["omohaaded", "openmohaa"] {
+            std::fs::write(
+                dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
+                b"fixture",
+            )
+            .unwrap();
+        }
+        let bins = prepare_local_branch_build(
+            &req,
+            Arc::new(AtomicBool::new(true)),
+            |line| assert!(line.contains("Local build ready") && line.contains("Test Session")),
+            |_, percent| assert_eq!(percent, Some(100.0)),
+        )
+        .await
+        .unwrap();
+        assert!(bins.client_bin.is_some());
+        assert!(!cache.path().join("git-repo").exists());
     }
 
     #[test]

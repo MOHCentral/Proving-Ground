@@ -6,10 +6,14 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
+      include_macos:
+        description: "Also build and publish the universal macOS installer"
+        type: boolean
+        default: false
       tag:
         description: "Release tag to create or update"
         required: true
-        default: "v0.1.10"
+        default: "v0.1.11"
         type: string
 
 permissions:
@@ -38,6 +42,10 @@ jobs:
           fi
           cat <<'EOF' > "$RUNNER_TEMP/release-notes.md"
           MOHCentral Proving Ground desktop playtesting workbench for MOHCentral/openmohaa.
+
+          ### What's new in v0.1.11
+          - **Local client ready** means the desktop build is finished. In Linux SSH mode, fill in any missing connection details, then click **Start remote server + join**. Watch the **Server** tab for Linux progress.
+          - Cached local builds skip Git and CMake checks. The app explains which field to complete if the remote start button is disabled.
 
           ### What's new in v0.1.10
           - Follow the Linux server build in **Test Session**. See completed steps, elapsed time and time left before timeout. The Server console reports when a step is taking longer.
@@ -74,11 +82,7 @@ jobs:
 
           ### Downloads
           - **Windows (x64):** NSIS installer (`*-setup.exe`) and MSI installer (`*.msi`).
-          - **macOS (Universal, Apple Silicon and Intel):** disk image (`*.dmg`).
           - **Linux (x86-64):** Debian/Ubuntu (`.deb`), Fedora (`.rpm`), or portable AppImage. For the AppImage, make the file executable before launching it.
-
-          ### macOS Gatekeeper note
-          The macOS build is ad-hoc signed and not notarized with an Apple Developer ID. On first launch, open **System Settings > Privacy & Security** and choose **Open Anyway**.
 
           ### Quick start
           1. Launch Proving Ground and link your GitHub account (GitHub CLI import, OAuth Device Flow, or Personal Access Token with `public_repo` and `read:user`).
@@ -153,6 +157,7 @@ jobs:
 
   build-macos:
     name: Build macOS Universal installer
+    if: inputs.include_macos
     needs: create-release
     runs-on: macos-latest
     steps:
@@ -245,6 +250,9 @@ jobs:
   publish-release:
     name: Publish release
     needs: [build-windows, build-macos, build-linux]
+    if: >-
+      !cancelled() && needs.build-windows.result == 'success' && needs.build-linux.result == 'success' &&
+      (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - name: Mark draft release as published

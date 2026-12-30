@@ -109,13 +109,28 @@ export function LaunchDeck({
     destination.split("@").every((part) => part !== "." && part !== "..") &&
     (profile.ssh_port === null || (Number.isInteger(profile.ssh_port) && profile.ssh_port >= 1 && profile.ssh_port <= 65535));
   const sshPort = profile.ssh_port === null ? "" : ` -p ${profile.ssh_port}`;
-  const invalidRemote = remoteMode && (
-    !validSsh || rootLogin || (passwordMode && (!user || !password)) ||
-    (profile.game_host.trim() !== "" && !/^[a-z0-9_.][a-z0-9_.-]*$/i.test(profile.game_host.trim())) ||
-    !profile.assets_dir.trim().startsWith("/") ||
-    (launchConfig.port !== "" && (Number(launchConfig.port) < 1 || Number(launchConfig.port) > 65535)));
+  function remoteLaunchHint() {
+    if (!assetsValid) return "Choose your local MOHAA assets folder in Settings.";
+    if (!host) return passwordMode ? "Enter the SSH host." : "Enter the SSH destination.";
+    if (passwordMode && !user) return "Enter the SSH username.";
+    if (rootLogin) return "Choose a non-root SSH account.";
+    if (!validSsh) return "Check the SSH destination and port (1–65535).";
+    if (!profile.assets_dir.trim().startsWith("/")) return "Enter the remote MOHAA folder, for example /srv/mohaa.";
+    if (profile.game_host.trim() && !/^[a-z0-9_.][a-z0-9_.-]*$/i.test(profile.game_host.trim())) {
+      return "Enter a game address without a port, or leave it blank.";
+    }
+    if (launchConfig.port && (Number(launchConfig.port) < 1 || Number(launchConfig.port) > 65535)) {
+      return "Enter a UDP port from 1 to 65535.";
+    }
+    if (passwordMode && !password) return "Enter your SSH password for this launch.";
+    return "";
+  }
+  const remoteHint = remoteMode ? remoteLaunchHint() : "";
   const isServerOnlyBuild = cachedBuild !== null && cachedBuild.binaries.client_bin === null;
   const needsFullBuildForMode = isServerOnlyBuild && launchConfig.mode !== "server_only";
+
+  const clientReady = remoteMode && !!cachedBuild?.binaries.client_bin;
+  const startingRemote = remoteMode && launching && !isSessionForThisPr;
 
   let statusChipClass = "chip";
   let statusText = "Build not prepared";
@@ -132,6 +147,12 @@ export function LaunchDeck({
     statusText = progress?.stage === "linux_export"
       ? "Exporting Linux server"
       : progress?.stage === "local_cmake" ? "Building locally" : "Downloading CI build";
+  } else if (startingRemote) {
+    statusChipClass = "chip chip-brass";
+    statusText = "Starting SSH session";
+  } else if (clientReady) {
+    statusChipClass = "chip chip-ok";
+    statusText = `Local client ready (${formatShortSha(headSha)})`;
   } else if (cachedBuild) {
     statusChipClass = "chip chip-ok";
     statusText =
@@ -145,7 +166,7 @@ export function LaunchDeck({
     statusText = `CI artifact available (${formatBytesMb(matchingArtifact.size_in_bytes)})`;
   }
 
-  const localBuildLabel =
+  const localBuildLabel = remoteMode ? "Prepare local client" :
     launchConfig.buildTarget === "server_only"
       ? "Build server only"
       : isServerOnlyBuild
@@ -163,7 +184,7 @@ export function LaunchDeck({
               {statusText}
             </span>
           </div>
-          <p className="deck-subtitle">
+          <p className="deck-subtitle" aria-live={startup ? "off" : "polite"}>
             {startup ? <>
               {startup.total > 0 && <>{startup.completed} of {startup.total} steps complete · </>}
               {formatDuration(startup.elapsed_secs)} elapsed · {formatDuration(startup.remaining_secs)} until timeout
@@ -171,8 +192,12 @@ export function LaunchDeck({
               ? `If the client cannot join, check that UDP port ${session.port} is reachable from this computer.`
               : preparing && progress
               ? progress.message
+              : startingRemote
+                ? "Follow the SSH connection in the Server tab. Check for a host verification prompt."
+              : clientReady && !isSessionForThisPr
+                ? remoteHint || "Click Start remote server + join. Follow the Linux build in the Server tab."
               : remoteMode && !cachedBuild
-                ? "Prepare the local client with Build locally or a full CI download, then start the remote server."
+                ? "Prepare the local client here or download a full CI build. The Linux server builds when you start the session."
               : cachedBuild
                 ? `Isolated sandbox for PR #${prNumber} (${formatShortSha(headSha)}). Your main game config stays untouched.`
                 : ci.message}
@@ -201,7 +226,7 @@ export function LaunchDeck({
                 <button
                   type="button"
                   className="btn btn-primary"
-                  disabled={launching || !assetsValid || needsFullBuildForMode || invalidRemote}
+                  disabled={launching || !assetsValid || needsFullBuildForMode || !!remoteHint}
                   onClick={() => {
                     onLaunch(passwordMode ? password : undefined);
                     setPassword("");
@@ -219,7 +244,7 @@ export function LaunchDeck({
                 </button>
               )}
 
-              {matchingArtifact &&
+              {!startingRemote && matchingArtifact &&
                 (signedIn ? (
                   <button
                     type="button"
@@ -236,13 +261,15 @@ export function LaunchDeck({
                   </button>
                 ))}
 
-              <button
-                type="button"
-                className={`btn ${!cachedBuild && !matchingArtifact ? "btn-primary" : ""}`}
-                onClick={onBuildLocal}
-              >
-                {localBuildLabel}
-              </button>
+              {!startingRemote && !(clientReady && cachedBuild?.source === "local_cmake") && (
+                <button
+                  type="button"
+                  className={`btn ${(!cachedBuild || needsFullBuildForMode) && !matchingArtifact ? "btn-primary" : ""}`}
+                  onClick={onBuildLocal}
+                >
+                  {localBuildLabel}
+                </button>
+              )}
             </>
           )}
         </div>
@@ -550,7 +577,7 @@ export function LaunchDeck({
         </label>}
       </div>
       <div className="deck-flags">
-        <button type="button" className="btn btn-sm" disabled={preparing} onClick={onExportLinux}>
+        <button type="button" className="btn btn-sm" disabled={preparing || launching} onClick={onExportLinux}>
           Export Linux server
         </button>
         <span>Linux x86-64 · .tar.gz · Requires Docker with Linux containers. Game data excluded.</span>

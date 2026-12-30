@@ -642,6 +642,7 @@ export function App() {
 
           <ConsoleDrawer
             remoteLaunch={remoteLaunch}
+            remoteStarting={!!session.remote_startup || (launching && launchConfig.mode === "remote_server_and_client" && !session.server_ready)}
             logs={logs}
             serverRunning={session.server_running && (!session.game_host || session.server_ready)}
             onClearLogs={() => {

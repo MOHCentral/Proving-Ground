@@ -56,7 +56,7 @@ If you see `No ED25519 host key is known` or `Host key verification failed`, the
 
 ### Start a session
 
-1. Select the PR and **Linux server (SSH) + local client** under **Launch mode**. Prepare a full client build using **Build locally** or **Download CI build**.
+1. Select the PR and **Linux server (SSH) + local client** under **Launch mode**. If **Local client ready** appears, skip the local build. Otherwise choose **Prepare local client** or **Download CI build**. A cached local build is already complete. The Ubuntu session starts only when you click **Start remote server + join**.
 2. Select your SSH login method, fill in the connection details and set the remote folder. Set **Game address** to the reachable IP or DNS name if the SSH alias differs from the game address.
 3. Choose **Start remote server + join**. Watch the Server log while Ubuntu fetches and verifies the commit, builds `omohaaded` and `game.so`, and loads the map. The local client joins when the server is ready.
 4. Type `status` in the console to check the players. **Stop session** closes the local client and stops the server. If SSH disconnects, the helper stops its own processes when it detects the closed connection.

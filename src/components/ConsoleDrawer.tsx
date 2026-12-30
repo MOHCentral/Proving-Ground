@@ -5,6 +5,7 @@ import type { LogEvent } from "../types";
 
 interface ConsoleDrawerProps {
   remoteLaunch: number;
+  remoteStarting: boolean;
   logs: LogEvent[];
   serverRunning: boolean;
   onClearLogs: () => void;
@@ -15,6 +16,7 @@ type LogFilter = "all" | "build" | "server" | "client";
 
 export function ConsoleDrawer({
   remoteLaunch,
+  remoteStarting,
   logs,
   serverRunning,
   onClearLogs,
@@ -30,13 +32,15 @@ export function ConsoleDrawer({
   const [copied, setCopied] = useState(false);
   const outputRef = useRef<HTMLDivElement>(null);
 
+  function showServer() {
+    setExpanded(true);
+    setFilter("server");
+    setAutoScroll(true);
+    setCmdError(null);
+  }
+
   useEffect(() => {
-    if (remoteLaunch > 0) {
-      setExpanded(true);
-      setFilter("server");
-      setAutoScroll(true);
-      setCmdError(null);
-    }
+    if (remoteLaunch > 0) showServer();
   }, [remoteLaunch]);
 
   const visibleLogs = useMemo(() => {
@@ -182,7 +186,7 @@ export function ConsoleDrawer({
             aria-live="off"
             aria-label="Streamed build, server, and client output"
           >
-            {visibleLogs.length === 0 ? (
+            {visibleLogs.length === 0 && !remoteStarting ? (
               <span style={{ color: "var(--faint)" }}>
                 No output yet. Download a build, run a local build, or launch a session to stream logs here.
               </span>
@@ -193,6 +197,11 @@ export function ConsoleDrawer({
                   <span>{entry.line}</span>
                 </div>
               ))
+            )}
+            {remoteStarting && filter === "build" && (
+              <button type="button" className="btn btn-sm" onClick={showServer}>
+                Local build complete. View Linux progress in Server
+              </button>
             )}
           </div>
 
@@ -220,6 +229,7 @@ export function ConsoleDrawer({
               placeholder={
                 serverRunning
                   ? "Send server command (for example: status, map dm/mohdm1)"
+                  : remoteStarting ? "Commands available when the Linux server is ready"
                   : "Start a dedicated server to send console commands"
               }
             />
