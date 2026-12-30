@@ -2,8 +2,11 @@
 
 //! Remote Linux sessions using OpenSSH or an in-process password login.
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
+use tokio::time::Instant;
 
 use crate::runner::LaunchRequest;
 use crate::{PgError, PgResult, env_path};
@@ -132,9 +135,120 @@ impl RemoteServer {
     }
 }
 
+pub(crate) const STARTUP_IDLE_LIMIT: Duration = Duration::from_mins(20);
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct StartupStatus {
+    pub stage: String,
+    pub elapsed_secs: u64,
+    pub remaining_secs: u64,
+    pub last_update_secs: u64,
+    pub idle_secs: u64,
+    pub completed: u32,
+    pub total: u32,
+}
+
+pub(crate) struct Startup {
+    started: Instant,
+    last_progress: Instant,
+    last_update: Instant,
+    stage: &'static str,
+    completed: u32,
+    total: u32,
+}
+
+impl Startup {
+    pub(crate) fn new(now: Instant) -> Self {
+        Self {
+            started: now,
+            last_progress: now,
+            last_update: now,
+            stage: "Connecting over SSH",
+            completed: 0,
+            total: 0,
+        }
+    }
+
+    pub(crate) fn observe(&mut self, line: &str, now: Instant) {
+        if line.starts_with("Fetching PR #") {
+            self.stage = "Fetching PR on Linux";
+        } else if line.starts_with("Configuring dedicated server") {
+            self.stage = "Configuring Linux server";
+        } else if line.starts_with("Building omohaaded") {
+            self.stage = "Building Linux server";
+        } else if line.starts_with("Starting remote server")
+            || line.starts_with("Using cached Linux server")
+        {
+            self.stage = "Starting Linux server";
+            self.total = 0;
+        } else if let Some(detail) = line.strip_prefix("Linux build · ")
+            && self.stage == "Building Linux server"
+        {
+            // A heartbeat proves the helper is reachable. Only completed work extends the deadline.
+            if let Some((counts, _)) = detail.split_once(" steps complete")
+                && let Some((done, total)) = counts.split_once('/')
+                && let (Ok(done), Ok(total)) = (done.parse::<u32>(), total.parse::<u32>())
+                && done > self.completed
+                && done <= total
+            {
+                self.completed = done;
+                self.total = total;
+                self.last_progress = now;
+            }
+        } else {
+            return;
+        }
+        self.last_update = now;
+    }
+
+    pub(crate) fn deadline(&self) -> Instant {
+        self.last_progress + STARTUP_IDLE_LIMIT
+    }
+
+    pub(crate) fn status(&self, now: Instant) -> StartupStatus {
+        StartupStatus {
+            stage: self.stage.to_owned(),
+            elapsed_secs: now.saturating_duration_since(self.started).as_secs(),
+            remaining_secs: self.deadline().saturating_duration_since(now).as_secs(),
+            last_update_secs: now.saturating_duration_since(self.last_update).as_secs(),
+            idle_secs: now.saturating_duration_since(self.last_progress).as_secs(),
+            completed: self.completed,
+            total: self.total,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_advancing_build_counts_extend_startup() {
+        let start = Instant::now();
+        let mut launch = Startup::new(start);
+        launch.observe("Building omohaaded and game.so on Linux", start);
+        let step = start + Duration::from_mins(19);
+        launch.observe("Linux build · 34/500 steps complete · 90s elapsed", step);
+        let later = step + Duration::from_mins(2);
+        for line in [
+            "Linux build · 34/500 steps complete · no new step in 120s",
+            "Linux build · 33/500 steps complete",
+            "Linux build · 501/500 steps complete",
+            "Linux build · waiting for first step",
+        ] {
+            launch.observe(line, later);
+        }
+        let status = launch.status(later);
+        assert_eq!((status.completed, status.total), (34, 500));
+        assert_eq!(status.elapsed_secs, 21 * 60);
+        assert_eq!(status.remaining_secs, 18 * 60);
+        assert_eq!(status.last_update_secs, 0);
+        assert_eq!(launch.status(step + STARTUP_IDLE_LIMIT).remaining_secs, 0);
+        launch.observe("Linux build · 35/500 steps complete", later);
+        assert_eq!(launch.deadline(), later + STARTUP_IDLE_LIMIT);
+        launch.observe("Starting remote server on UDP 12203...", later);
+        assert_eq!(launch.status(later).total, 0);
+    }
 
     #[test]
     fn old_profiles_use_keys_and_password_profiles_require_a_user() {

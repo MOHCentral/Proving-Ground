@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shutil
 import signal
@@ -10,22 +11,93 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def stop(*_):
     raise SystemExit(0)
 
 
+def build_jobs():
+    # Keep at most four compilers, and leave room for the OS on smaller hosts.
+    jobs = min(4, len(os.sched_getaffinity(0)))
+    try:
+        available = int(Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0]) * 1024
+        jobs = min(jobs, max(1, available // (1024 ** 3)))
+    except (OSError, ValueError, IndexError):
+        pass
+    group = Path("/sys/fs/cgroup")
+    try:
+        limit = int((group / "memory.max").read_text())
+        used = int((group / "memory.current").read_text())
+        jobs = min(jobs, max(1, (limit - used) // (1024 ** 3)))
+    except (OSError, ValueError):
+        pass
+    try:
+        quota, period = (group / "cpu.max").read_text().split()
+        jobs = min(jobs, max(1, int(quota) // int(period)))
+    except (OSError, ValueError, ZeroDivisionError):
+        pass
+    return jobs
+
+
+class BuildProgress:
+    """Sample Ninja's completed edges without disturbing the subprocess log offset."""
+
+    def __init__(self, log):
+        self.fd = log.fileno()
+        self.offset = os.fstat(self.fd).st_size
+        self.partial = b""
+        self.steps = self.reported = None
+        self.started = self.changed = self.sent = time.monotonic()
+
+    def update(self, final=False):
+        now = time.monotonic()
+        end = os.fstat(self.fd).st_size
+        while self.offset < end:
+            chunk = os.pread(self.fd, min(65536, end - self.offset), self.offset)
+            if not chunk:
+                break
+            self.offset += len(chunk)
+            lines = (self.partial + chunk).split(b"\n")
+            self.partial = lines.pop()[:64]
+            for line in lines:
+                match = re.match(rb"PG_STEP (\d{1,9})/(\d{1,9}) ", line)
+                if match:
+                    done, total = map(int, match.groups())
+                    if 0 < done <= total and (not self.steps or done > self.steps[0]):
+                        self.steps = (done, total)
+                        self.changed = now
+
+        advanced = self.steps != self.reported
+        report_step = advanced and (final or not self.reported or now - self.sent >= 2)
+        heartbeat = not final and now - self.sent >= 10
+        if not (report_step or heartbeat):
+            return
+        elapsed = int(now - self.started)
+        detail = "%d/%d steps complete" % self.steps if self.steps else "waiting for first step"
+        idle = int(now - self.changed)
+        quiet = f" \u00b7 no new step in {idle}s" if idle >= 10 else ""
+        print(f"Linux build \u00b7 {detail} \u00b7 {elapsed}s elapsed{quiet}", flush=True)
+        self.sent, self.reported = now, self.steps
+
+
 def supervise(args, cwd, log=None):
     # Build steps must never consume the interactive console input.
     server = log is None
+    progress = BuildProgress(log) if args[:2] == ("cmake", "--build") else None
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    if progress:
+        env["NINJA_STATUS"] = "PG_STEP %f/%t "
     child = subprocess.Popen(
         args, cwd=cwd, stdin=subprocess.PIPE if server else subprocess.DEVNULL,
         stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
-        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        env=env,
     )
     try:
         while child.poll() is None:
+            if progress:
+                progress.update()
             if select.select([sys.stdin], [], [], 0.25)[0]:
                 data = os.read(0, 4096)
                 if not data:
@@ -43,10 +115,15 @@ def supervise(args, cwd, log=None):
                     child.stdin.flush()
                 elif data.strip() == b"quit":
                     stop()
+        if progress:
+            progress.update(final=True)
         if child.returncode:
             if log:
                 log.seek(max(0, log.tell() - 4096))
-                print(log.read().decode(errors="replace"), file=sys.stderr)
+                tail = log.read().decode(errors="replace")
+                print(tail, file=sys.stderr)
+                if "Killed signal terminated program" in tail or "out of memory" in tail.lower():
+                    raise SystemExit("The Linux compiler was killed. Check available RAM and the server's memory limit before retrying.")
             raise SystemExit(f"{args[0]} exited with code {child.returncode}")
     finally:
         if child.poll() is None:
@@ -67,7 +144,8 @@ def build(req, root, work):
     missing = [tool for tool in ("git", "cmake", "ninja", "g++", "gcc", "bison", "flex")
                if not shutil.which(tool)]
     if missing:
-        raise SystemExit("Missing remote build tools: " + ", ".join(missing))
+        raise SystemExit("Missing remote build tools: " + ", ".join(missing)
+                         + ". Ask the Ubuntu administrator to install git cmake ninja-build build-essential bison flex.")
     src = work / "source"
     src.mkdir()
     with tempfile.TemporaryFile() as log:
@@ -83,11 +161,17 @@ def build(req, root, work):
             raise SystemExit("PR changed. Refresh the PR and rebuild the local client.")
         run("git", "checkout", "-q", "--detach", sha)
         print("Configuring dedicated server...")
+        jobs = build_jobs()
+        # GCC's -flto=auto can start more workers than Ninja's --parallel limit.
+        options = []
+        if jobs < 4:
+            print("Limiting memory use by skipping link-time optimization on this host.")
+            options.append("-DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=OFF")
         run("cmake", "-G", "Ninja", "-B", "build", "-DCMAKE_BUILD_TYPE=Release",
             "-DBUILD_SERVER=ON", "-DBUILD_CLIENT=OFF", "-DBUILD_GAME_LIBRARIES=ON",
-            "-DBUILD_RENDERER_GL1=OFF", "-DBUILD_RENDERER_GL2=OFF", "-DBUILD_TESTING=OFF")
-        print("Building omohaaded and game.so on Linux. This may take several minutes.")
-        run("cmake", "--build", "build", "--parallel", "4", "--target", "omohaaded", "game")
+            "-DBUILD_RENDERER_GL1=OFF", "-DBUILD_RENDERER_GL2=OFF", "-DBUILD_TESTING=OFF", *options)
+        print(f"Building omohaaded and game.so on Linux (parallel jobs: {jobs}).")
+        run("cmake", "--build", "build", "--parallel", str(jobs), "--target", "omohaaded", "game")
     stage = work / "bin"
     stage.mkdir()
     for name in ("omohaaded", "game.so"):
@@ -108,8 +192,12 @@ def main():
     req = json.loads(sys.stdin.buffer.readline())
     assets = Path(req["assets"])
     for game in {"main", ("main", "mainta", "maintt")[int(req["game"])]}:
-        if not (assets / game).is_dir():
-            raise SystemExit(f"Remote game data is missing {game}/")
+        folder = assets / game
+        if not os.access(folder, os.R_OK | os.X_OK) or not folder.is_dir() or not any(
+            p.suffix.lower() == ".pk3" and p.is_file() and os.access(p, os.R_OK)
+            for p in folder.iterdir()
+        ):
+            raise SystemExit(f"No readable .pk3 files in {folder}. Select the Linux folder containing main/ and check file access.")
     root = Path.home() / ".cache" / "proving-ground" / "servers"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=root, prefix="session-") as tmp:
@@ -117,7 +205,7 @@ def main():
             try:
                 probe.bind(("0.0.0.0", req["port"]))
             except OSError as err:
-                raise SystemExit(f"Remote UDP port {req['port']} unavailable: {err}")
+                raise SystemExit(f"Remote UDP port {req['port']} unavailable: {err}. Choose another game port or stop the other server.")
             # Keep the requested port reserved until the server is ready to bind it.
             binary = build(req, root, Path(tmp))
         print(f"Starting remote server on UDP {req['port']}...")
@@ -129,4 +217,5 @@ def main():
                    "+set", "g_gametype", str(req["gametype"]), "+map", req["map"]], binary)
 
 
-main()
+if __name__ == "__main__":
+    main()

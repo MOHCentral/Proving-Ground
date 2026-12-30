@@ -9,7 +9,7 @@ on:
       tag:
         description: "Release tag to create or update"
         required: true
-        default: "v0.1.9"
+        default: "v0.1.10"
         type: string
 
 permissions:
@@ -38,6 +38,11 @@ jobs:
           fi
           cat <<'EOF' > "$RUNNER_TEMP/release-notes.md"
           MOHCentral Proving Ground desktop playtesting workbench for MOHCentral/openmohaa.
+
+          ### What's new in v0.1.10
+          - Follow the Linux server build in **Test Session**. See completed steps, elapsed time and time left before timeout. The Server console reports when a step is taking longer.
+          - Slow builds can run longer than 20 minutes. Each new completed step resets the timer. [How to read build progress](https://github.com/MOHCentral/Proving-Ground#while-the-linux-server-builds).
+          - Smaller Linux hosts use fewer compiler jobs and skip link-time optimization. The app checks for readable game files before compiling and explains how to resolve a busy game port.
 
           ### What's new in v0.1.9
           - Select **Linux server (SSH) + local client** and choose **Password** under **SSH login**. Enter the host, non-root username and password directly in the app. No terminal setup is needed if the server accepts passwords.

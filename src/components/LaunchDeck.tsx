@@ -57,6 +57,10 @@ interface LaunchDeckProps {
   onRemoteHelp: () => void;
 }
 
+function formatDuration(seconds: number) {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
 export function LaunchDeck({
   prNumber,
   headSha,
@@ -85,6 +89,10 @@ export function LaunchDeck({
   onRemoteHelp,
 }: LaunchDeckProps) {
   const isSessionForThisPr = session.active && session.pr_number === prNumber;
+  const startup = isSessionForThisPr && session.server_running && !session.server_ready
+    ? session.remote_startup : null;
+  const buildPercent = startup && startup.total > 0
+    ? Math.floor(100 * startup.completed / startup.total) : null;
   const matchingArtifact = ci.matching_artifact;
   const remoteMode = launchConfig.mode === "remote_server_and_client";
   const profile = launchConfig.remote;
@@ -111,7 +119,10 @@ export function LaunchDeck({
 
   let statusChipClass = "chip";
   let statusText = "Build not prepared";
-  if (isSessionForThisPr) {
+  if (startup) {
+    statusChipClass = "chip chip-brass";
+    statusText = buildPercent === null ? startup.stage : `${startup.stage} · ${buildPercent}%`;
+  } else if (isSessionForThisPr) {
     statusChipClass = "chip chip-ok";
     statusText = session.server_ready
       ? `Running on ${session.game_host ?? "127.0.0.1"}:${session.port ?? ""}`
@@ -153,7 +164,12 @@ export function LaunchDeck({
             </span>
           </div>
           <p className="deck-subtitle">
-            {preparing && progress
+            {startup ? <>
+              {startup.total > 0 && <>{startup.completed} of {startup.total} steps complete · </>}
+              {formatDuration(startup.elapsed_secs)} elapsed · {formatDuration(startup.remaining_secs)} until timeout
+            </> : isSessionForThisPr && session.game_host && session.server_ready
+              ? `If the client cannot join, check that UDP port ${session.port} is reachable from this computer.`
+              : preparing && progress
               ? progress.message
               : remoteMode && !cachedBuild
                 ? "Prepare the local client with Build locally or a full CI download, then start the remote server."
@@ -231,6 +247,24 @@ export function LaunchDeck({
           )}
         </div>
       </div>
+
+      {startup && (
+        <div>
+          {buildPercent !== null && (
+            <div className="progress-track" role="progressbar" aria-label="Linux server build"
+              aria-valuenow={startup.completed} aria-valuemin={0} aria-valuemax={startup.total}
+              aria-valuetext={`${startup.completed} of ${startup.total} steps complete`}>
+              <div className="progress-fill" style={{ width: `${100 * startup.completed / startup.total}%` }} />
+            </div>
+          )}
+          <p className="deck-subtitle">
+            {startup.total > 0 && <>Last step {startup.idle_secs}s ago · </>}
+            {startup.last_update_secs >= 30 && startup.stage === "Building Linux server"
+              ? `No update from Linux for ${startup.last_update_secs}s. Check the SSH connection.`
+              : "Each completed build step resets the 20-minute timer. The client joins when the map is ready."}
+          </p>
+        </div>
+      )}
 
       {preparing && (
         <div>

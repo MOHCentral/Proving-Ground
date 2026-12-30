@@ -334,6 +334,35 @@ describe("Proving Ground App click-through", () => {
     expect(screen.getByRole("button", { name: "Stop session" })).toBeEnabled();
   });
 
+  it("shows steps, time left and Stop during an active remote build", async () => {
+    const user = userEvent.setup();
+    const previous = mockInvoke.getMockImplementation()!;
+    const building = {
+      ...sampleBootstrap.session, active: true, server_running: true, pr_number: samplePr.number,
+      mode: "remote_server_and_client", game_host: "game.example.org", port: 12203,
+      remote_startup: {
+        stage: "Building Linux server", elapsed_secs: 1264, remaining_secs: 1178,
+        idle_secs: 22, last_update_secs: 2, completed: 134, total: 351,
+      },
+    };
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_app_bootstrap") return { ...sampleBootstrap, session: building };
+      if (cmd === "get_session_status") return building;
+      if (cmd === "stop_test_session") return sampleBootstrap.session;
+      return previous(cmd);
+    });
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: /#278/i }));
+    const bar = await screen.findByRole("progressbar", { name: "Linux server build" });
+    expect(bar).toHaveAttribute("aria-valuenow", "134");
+    expect(bar).toHaveAttribute("aria-valuemax", "351");
+    expect(screen.getByText(/134 of 351 steps complete/)).toHaveTextContent("21:04 elapsed · 19:38 until timeout");
+    expect(screen.getByText(/Last step 22s ago/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Stop session" }));
+    expect(mockInvoke).toHaveBeenCalledWith("stop_test_session");
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+  });
+
   it("uses a one-launch password without saving it or falling back to key login", async () => {
     const user = userEvent.setup();
     const previous = mockInvoke.getMockImplementation()!;

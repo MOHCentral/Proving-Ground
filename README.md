@@ -61,6 +61,14 @@ If you see `No ED25519 host key is known` or `Host key verification failed`, the
 3. Choose **Start remote server + join**. Watch the Server log while Ubuntu fetches and verifies the commit, builds `omohaaded` and `game.so`, and loads the map. The local client joins when the server is ready.
 4. Type `status` in the console to check the players. **Stop session** closes the local client and stops the server. If SSH disconnects, the helper stops its own processes when it detects the closed connection.
 
+### While the Linux server builds
+
+The first launch compiles the dedicated server on Linux. Proving Ground chooses up to four parallel jobs based on available CPUs and memory. When fewer than four jobs fit, the Release build skips link-time optimization to limit peak memory use. The progress bar counts finished build steps. A large compile or link can take much longer than other steps, so the percentage describes work completed, not an estimate of time remaining.
+
+- **Test Session** shows elapsed time, the last completed step and time left before timeout. Each increase in the completed count restarts the 20-minute timer.
+- **Server** reports progress roughly every two seconds while steps finish. During a long step, the Linux helper sends an update every ten seconds. These updates alone do not reset the timer. If they stop, check the SSH connection.
+- **Stop session** cancels a build. On timeout, check the Server log, free memory and disk space before retrying. The client joins automatically after the map loads. If it cannot connect, check the game address and UDP port from the tester's computer.
+
 Server binaries are cached by commit in `~/.cache/proving-ground/servers/` on the host. Each launch has a temporary game home that is removed on exit. Local extra server arguments are not forwarded. Remote session logs are excluded from GitHub reports. To include logs from a later local test, clear the console after stopping the remote session.
 
 ## Exporting a Linux dedicated server

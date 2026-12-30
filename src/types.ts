@@ -56,7 +56,18 @@ export interface AssetsInspection {
   message: string;
 }
 
+export interface RemoteStartup {
+  stage: string;
+  elapsed_secs: number;
+  remaining_secs: number;
+  last_update_secs: number;
+  idle_secs: number;
+  completed: number;
+  total: number;
+}
+
 export interface SessionSnapshot {
+  remote_startup?: RemoteStartup | null;
   game_host?: string | null;
   active: boolean;
   pr_number: number | null;

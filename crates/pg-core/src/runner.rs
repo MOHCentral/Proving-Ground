@@ -19,6 +19,7 @@ use tokio::sync::{Mutex, Notify};
 use crate::artifacts::LocatedBinaries;
 use crate::config::TargetGame;
 use crate::error::{PgError, PgResult};
+use crate::remote::{STARTUP_IDLE_LIMIT, Startup, StartupStatus};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -65,6 +66,7 @@ pub struct LaunchRequest {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct SessionSnapshot {
+    pub remote_startup: Option<StartupStatus>,
     pub game_host: Option<String>,
     pub active: bool,
     pub pr_number: Option<u64>,
@@ -625,6 +627,7 @@ impl ServerPipes {
 }
 
 struct ActiveSession {
+    startup: Option<Startup>,
     request: LaunchRequest,
     port: u16,
     rcon_password: String,
@@ -693,6 +696,10 @@ impl SessionManager {
 
         SessionSnapshot {
             active,
+            remote_startup: sess
+                .startup
+                .as_ref()
+                .map(|s| s.status(tokio::time::Instant::now())),
             game_host: sess
                 .request
                 .remote
@@ -810,6 +817,7 @@ impl SessionManager {
             .filter(|v| !v.is_empty())
             .unwrap_or_else(generate_rcon_password);
         let mut session = ActiveSession {
+            startup: remote.then(|| Startup::new(tokio::time::Instant::now())),
             request: req.clone(),
             port,
             rcon_password: rcon_password.clone(),
@@ -884,7 +892,7 @@ impl SessionManager {
             let startup = if let Some(err) = write_error {
                 Err(format!("Could not send the remote launch request ({err})"))
             } else {
-                self.wait_for_server_ready(Duration::from_mins(20)).await
+                self.wait_for_server_ready(STARTUP_IDLE_LIMIT).await
             };
             if let Err(reason) = startup {
                 self.stop_session().await;
@@ -930,9 +938,9 @@ impl SessionManager {
     }
 
     async fn wait_for_server_ready(&self, timeout: Duration) -> Result<(), String> {
-        let deadline = tokio::time::Instant::now() + timeout;
+        let local_deadline = tokio::time::Instant::now() + timeout;
         loop {
-            {
+            let deadline = {
                 let mut guard = self.inner.lock().await;
                 let sess = guard.as_mut().ok_or("Session stopped")?;
                 let server = sess.server.as_mut().ok_or("Server stopped")?;
@@ -942,13 +950,16 @@ impl SessionManager {
                 if sess.server_ready {
                     return Ok(());
                 }
-            }
+                sess.startup
+                    .as_ref()
+                    .map_or(local_deadline, Startup::deadline)
+            };
 
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
                 return Err(format!(
-                    "Server startup timed out after {} seconds",
-                    timeout.as_secs()
+                    "Remote startup timed out after {} minutes without a completed build step. Check the Server log and available memory on the Linux host",
+                    timeout.as_secs() / 60
                 ));
             }
             tokio::select! {
@@ -1193,16 +1204,22 @@ where
             if !ready {
                 record_startup_line(&mut summary, &line);
             }
-            if line.contains("Server Initialization Complete") {
-                ready = true;
+            let initialized = line.contains("Server Initialization Complete");
+            if initialized || (!ready && stream_name == "stdout") {
                 let mut guard = inner_ref.lock().await;
                 if let Some(s) = guard.as_mut()
                     && s.server.is_some()
                     && Arc::ptr_eq(&s.on_log, &on_log)
                 {
-                    s.server_ready = true;
+                    if initialized {
+                        ready = true;
+                        s.server_ready = true;
+                        s.startup = None;
+                        notify_ref.notify_waiters();
+                    } else if let Some(startup) = &mut s.startup {
+                        startup.observe(&line, tokio::time::Instant::now());
+                    }
                 }
-                notify_ref.notify_waiters();
             }
             on_log(LogEvent {
                 source: "server".into(),
