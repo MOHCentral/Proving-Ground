@@ -9,7 +9,7 @@ on:
       tag:
         description: "Release tag to create or update"
         required: true
-        default: "v0.1.7"
+        default: "v0.1.8"
         type: string
 
 permissions:
@@ -38,6 +38,10 @@ jobs:
           fi
           cat <<'EOF' > "$RUNNER_TEMP/release-notes.md"
           MOHCentral Proving Ground desktop playtesting workbench for MOHCentral/openmohaa.
+
+          ### What's new in v0.1.8
+          - Remote launches open the Server console and show the SSH or Linux startup error if the session ends early.
+          - **First SSH connection** gives you a command for your SSH destination and port. [Verify the server fingerprint](https://github.com/MOHCentral/Proving-Ground#first-ssh-connection) with the administrator before accepting it. Proving Ground keeps strict host verification enabled.
 
           ### What's new in v0.1.7
           - Select **Linux server (SSH) + local client** to build and run a trusted public PR on a Linux test host and automatically join from the desktop. Use the Server console and Stop session to manage the remote process.

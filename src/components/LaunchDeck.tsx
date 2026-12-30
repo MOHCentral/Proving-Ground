@@ -89,11 +89,15 @@ export function LaunchDeck({
   const profile = launchConfig.remote;
   const setRemote = (patch: Partial<RemoteSettings>) =>
     onChangeConfig({ remote: { ...profile, ...patch } });
+  const destination = profile.destination.trim();
+  const validSsh = /^[a-z0-9_.][a-z0-9_.-]*(@[a-z0-9_.][a-z0-9_.-]*)?$/i.test(destination) &&
+    destination.split("@").every((part) => part !== "." && part !== "..") &&
+    (profile.ssh_port === null || (Number.isInteger(profile.ssh_port) && profile.ssh_port >= 1 && profile.ssh_port <= 65535));
+  const sshPort = profile.ssh_port === null ? "" : ` -p ${profile.ssh_port}`;
   const invalidRemote = remoteMode && (
-    !/^[a-z0-9_.][a-z0-9_.-]*(@[a-z0-9_.][a-z0-9_.-]*)?$/i.test(profile.destination.trim()) ||
+    !validSsh ||
     (profile.game_host.trim() !== "" && !/^[a-z0-9_.][a-z0-9_.-]*$/i.test(profile.game_host.trim())) ||
     !profile.assets_dir.trim().startsWith("/") ||
-    (profile.ssh_port !== null && (profile.ssh_port < 1 || profile.ssh_port > 65535)) ||
     (launchConfig.port !== "" && (Number(launchConfig.port) < 1 || Number(launchConfig.port) > 65535)));
   const isServerOnlyBuild = cachedBuild !== null && cachedBuild.binaries.client_bin === null;
   const needsFullBuildForMode = isServerOnlyBuild && launchConfig.mode !== "server_only";
@@ -413,6 +417,16 @@ export function LaunchDeck({
                 onChange={(e) => setRemote({ game_host: e.target.value })} />
             </label>
           </div>
+          {validSsh && (
+            <div className="field ssh-setup">
+              <label className="field-label" htmlFor="ssh-setup">First SSH connection</label>
+              <input id="ssh-setup" className="input mono" readOnly aria-describedby="ssh-setup-hint"
+                value={`ssh -a -x -o ClearAllForwardings=yes${sshPort} ${destination} true`}
+                onFocus={(event) => event.currentTarget.select()}
+                onClick={(event) => event.currentTarget.select()} />
+              <span id="ssh-setup-hint">Run once in PowerShell or Terminal. Accept only if the fingerprint matches the one from your administrator.</span>
+            </div>
+          )}
           <p>Use a trusted public PR and a non-root test account with SSH key access. The remote folder must
             contain main/. The client connects directly over UDP. For an SSH alias, enter the reachable game address.</p>
           <p>Connection settings are saved on launch. Server logs and commands use SSH. Local server arguments stay local.{" "}

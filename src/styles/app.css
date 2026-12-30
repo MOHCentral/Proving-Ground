@@ -784,6 +784,7 @@
 
 /* Notice banner */
 .notice {
+  overflow-wrap: anywhere;
   padding: 10px 12px;
   border-radius: var(--radius-md);
   border: 1px solid var(--line-strong);
@@ -1076,6 +1077,7 @@
   gap: 10px 12px;
 }
 
+.remote-profile .ssh-setup,
 .remote-profile p {
   margin: 7px 0 0;
   font-size: 12px;

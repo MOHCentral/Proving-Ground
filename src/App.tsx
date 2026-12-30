@@ -117,6 +117,7 @@ export function App() {
   const [launchError, setLaunchError] = useState<string | null>(null);
 
   const [logs, setLogs] = useState<LogEvent[]>([]);
+  const [remoteLaunch, setRemoteLaunch] = useState(0);
   const [hasRemoteLogs, setHasRemoteLogs] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -367,6 +368,7 @@ export function App() {
         await saveSettings(next);
         setSettings(next);
         setHasRemoteLogs(true);
+        setRemoteLaunch((n) => n + 1);
       }
       const snap = await startTestSession({
         pr_number: prDetail.summary.number,
@@ -635,6 +637,7 @@ export function App() {
           </main>
 
           <ConsoleDrawer
+            remoteLaunch={remoteLaunch}
             logs={logs}
             serverRunning={session.server_running && (!session.game_host || session.server_ready)}
             onClearLogs={() => {

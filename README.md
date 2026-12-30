@@ -32,6 +32,15 @@ sudo apt install openssh-server python3 ca-certificates git cmake ninja-build bu
 - On the desktop, set up OpenSSH key authentication, verify the host fingerprint with the administrator and confirm `ssh -o BatchMode=yes tester@ubuntu` works without prompting. Use your SSH config for aliases and custom keys. Proving Ground uses your SSH client and does not ask for passwords.
 - The game listens on IPv4 interfaces. Allow only your testers to reach the game UDP port (default `12203`) through the firewall or VPN. SSH carries the console and build logs. Gameplay goes directly over UDP.
 
+### First SSH connection
+
+If you see `No ED25519 host key is known` or `Host key verification failed`, the SSH client needs to verify the server before the build can start.
+
+1. Ask the administrator for the host fingerprint through a trusted channel. For ED25519 they can run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the Ubuntu console.
+2. Enter the SSH destination and optional SSH port in Proving Ground. Copy **First SSH connection** into PowerShell or Terminal on the same desktop account. For example, `ssh -a -x -o ClearAllForwardings=yes -p 2222 tester@ubuntu true` connects on SSH port 2222 and exits automatically. Leave the port blank in the app to use your SSH config. The game UDP port is separate.
+3. Compare the fingerprint with the administrator's copy. Type `yes` only if they match. If SSH warns that the host key **changed**, stop and contact the administrator.
+4. Retry **Start remote server + join**. If the Server tab now shows `Permission denied (publickey)`, check that your key is available to OpenSSH and authorized for the selected Ubuntu account.
+
 ### Start a session
 
 1. Select the PR and **Linux server (SSH) + local client** under **Launch mode**. Prepare a full client build using **Build locally** or **Download CI build**.

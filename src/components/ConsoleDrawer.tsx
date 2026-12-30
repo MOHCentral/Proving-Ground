@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { LogEvent } from "../types";
 
 interface ConsoleDrawerProps {
+  remoteLaunch: number;
   logs: LogEvent[];
   serverRunning: boolean;
   onClearLogs: () => void;
@@ -13,6 +14,7 @@ interface ConsoleDrawerProps {
 type LogFilter = "all" | "build" | "server" | "client";
 
 export function ConsoleDrawer({
+  remoteLaunch,
   logs,
   serverRunning,
   onClearLogs,
@@ -27,6 +29,15 @@ export function ConsoleDrawer({
   const [cmdError, setCmdError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const outputRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (remoteLaunch > 0) {
+      setExpanded(true);
+      setFilter("server");
+      setAutoScroll(true);
+      setCmdError(null);
+    }
+  }, [remoteLaunch]);
 
   const visibleLogs = useMemo(() => {
     if (filter === "all") {

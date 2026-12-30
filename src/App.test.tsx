@@ -287,11 +287,13 @@ describe("Proving Ground App click-through", () => {
   it("configures SSH separately from the game address and joins with the local client", async () => {
     const user = userEvent.setup();
     const previous = mockInvoke.getMockImplementation()!;
+    let hostKnown = false;
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "get_pr_detail") return [sampleDetail, {
         pr_number: samplePr.number, head_sha: samplePr.head_sha, source: "local_cmake",
         binaries: { client_bin: "openmohaa", server_bin: "omohaaded" },
       }];
+      if (cmd === "start_test_session" && !hostKnown) throw new Error("Host key verification failed.");
       if (cmd === "start_test_session") return {
         ...sampleBootstrap.session, active: true, server_ready: true, server_running: true,
         game_host: "game.example.org", port: 12203, pr_number: samplePr.number,
@@ -305,10 +307,20 @@ describe("Proving Ground App click-through", () => {
     const start = screen.getByRole("button", { name: "Start remote server + join" });
     expect(start).toBeDisabled();
     await user.type(screen.getByLabelText("SSH destination"), "qa@ubuntu");
+    const setupCommand = screen.getByLabelText("First SSH connection");
+    expect(setupCommand).toHaveValue("ssh -a -x -o ClearAllForwardings=yes qa@ubuntu true");
     await user.type(screen.getByLabelText("SSH port"), "2222");
     await user.type(screen.getByLabelText("Remote MOHAA folder"), "/srv/mohaa");
     await user.type(screen.getByLabelText(/Game address/), "game.example.org");
+    const consoleTabs = within(screen.getByRole("group", { name: /Console source filter/i }));
+    await user.click(consoleTabs.getByRole("button", { name: "Build" }));
     await user.click(start);
+    expect(consoleTabs.getByRole("button", { name: "Server" })).toHaveAttribute("aria-pressed", "true");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Host key verification failed.");
+    expect(setupCommand).toHaveValue("ssh -a -x -o ClearAllForwardings=yes -p 2222 qa@ubuntu true");
+    hostKnown = true;
+    await user.click(start);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(mockInvoke).toHaveBeenCalledWith("save_settings", {
       settings: expect.objectContaining({ remote: {
         destination: "qa@ubuntu", ssh_port: 2222, assets_dir: "/srv/mohaa", game_host: "game.example.org",

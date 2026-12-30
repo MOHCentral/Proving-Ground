@@ -567,6 +567,9 @@ impl SessionManager {
             if let Ok(None) = child.try_wait() {
                 server_running = true;
                 server_pid = child.id();
+            } else if sess.request.remote.is_some() && self.starting.try_lock().is_err() {
+                // Leave the exit status for the startup waiter even when a UI poll wins the race.
+                return SessionSnapshot::default();
             } else {
                 sess.server = None;
                 sess.server_stdin = None;
@@ -617,8 +620,25 @@ impl SessionManager {
     ///
     /// # Errors
     /// Returns `PgError::Launch`, `PgError::Assets`, or `PgError::Io` if spawning fails.
-    #[allow(clippy::too_many_lines)]
     pub async fn start_session<F>(&self, req: LaunchRequest, on_log: F) -> PgResult<SessionSnapshot>
+    where
+        F: Fn(LogEvent) + Send + Sync + 'static,
+    {
+        let remote_cmd = req
+            .remote
+            .as_ref()
+            .map(crate::remote::RemoteServer::command)
+            .transpose()?;
+        self.start_with_command(req, on_log, remote_cmd).await
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn start_with_command<F>(
+        &self,
+        req: LaunchRequest,
+        on_log: F,
+        remote_cmd: Option<Command>,
+    ) -> PgResult<SessionSnapshot>
     where
         F: Fn(LogEvent) + Send + Sync + 'static,
     {
@@ -632,11 +652,6 @@ impl SessionManager {
                 "Invalid remote launch configuration.".into(),
             ));
         }
-        let remote_cmd = req
-            .remote
-            .as_ref()
-            .map(crate::remote::RemoteServer::command)
-            .transpose()?;
         if matches!(
             req.mode,
             LaunchMode::ServerAndClient
@@ -682,7 +697,11 @@ impl SessionManager {
             clients: Vec::new(),
         };
 
-        if req.mode != LaunchMode::ClientOnly {
+        let mut readers = Vec::new();
+        let mut write_error = None;
+        if req.mode == LaunchMode::ClientOnly {
+            *self.inner.lock().await = Some(session);
+        } else {
             let mut cmd = if let Some(ssh) = remote_cmd {
                 on_log(LogEvent {
                     source: "server".into(),
@@ -724,50 +743,61 @@ impl SessionManager {
 
             let mut stdin = child.stdin.take();
             if let (Some(remote), Some(pipe)) = (&req.remote, &mut stdin) {
-                pipe.write_all(remote.request(&req, port).as_bytes())
-                    .await?;
+                // A failed SSH handshake can close stdin before the request is written.
+                // Still drain stderr so we can report the cause instead of a broken pipe.
+                write_error = pipe
+                    .write_all(remote.request(&req, port).as_bytes())
+                    .await
+                    .err();
             }
             let stdout = child.stdout.take();
             let stderr = child.stderr.take();
 
             let server_id = child.id();
-            let inner_ref = self.inner.clone();
-            let notify_ref = self.ready_notify.clone();
-
+            session.server = Some(child);
+            session.server_stdin = stdin;
+            *self.inner.lock().await = Some(session);
             if let Some(out) = stdout {
-                spawn_server_log_reader(
+                readers.push(spawn_server_log_reader(
                     out,
                     "stdout",
                     server_id,
-                    inner_ref.clone(),
-                    notify_ref.clone(),
+                    self.inner.clone(),
+                    self.ready_notify.clone(),
                     on_log.clone(),
-                );
+                ));
             }
-
             if let Some(err) = stderr {
-                spawn_server_log_reader(
+                readers.push(spawn_server_log_reader(
                     err,
                     "stderr",
                     server_id,
-                    inner_ref,
-                    notify_ref,
+                    self.inner.clone(),
+                    self.ready_notify.clone(),
                     on_log.clone(),
-                );
+                ));
             }
-
-            session.server = Some(child);
-            session.server_stdin = stdin;
         }
 
-        {
-            let mut guard = self.inner.lock().await;
-            *guard = Some(session);
-        }
-
-        if remote && !self.wait_for_server_ready(Duration::from_mins(20)).await {
-            self.stop_session().await;
-            return Err(PgError::Launch("Remote session stopped before the server was ready. Check the Server log, SSH key and trusted host.".into()));
+        if remote {
+            let startup = if let Some(err) = write_error {
+                Err(format!("Could not send the remote launch request ({err})"))
+            } else {
+                self.wait_for_server_ready(Duration::from_mins(20)).await
+            };
+            if let Err(reason) = startup {
+                self.stop_session().await;
+                // The SSH process may have exited before the last pipe events were delivered.
+                let mut details = Vec::new();
+                for reader in readers.into_iter().rev() {
+                    if let Ok(Ok(line)) = tokio::time::timeout(Duration::from_secs(1), reader).await
+                        && !line.is_empty()
+                    {
+                        details.push(line);
+                    }
+                }
+                return Err(PgError::Launch(remote_startup_error(&reason, &details)));
+            }
         }
         if matches!(req.mode, LaunchMode::ServerAndClient) {
             // Wait up to 12s for server ready line so the client connects immediately.
@@ -798,29 +828,27 @@ impl SessionManager {
         Ok(self.status().await)
     }
 
-    async fn wait_for_server_ready(&self, timeout: Duration) -> bool {
+    async fn wait_for_server_ready(&self, timeout: Duration) -> Result<(), String> {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             {
                 let mut guard = self.inner.lock().await;
-                let Some(sess) = guard.as_mut() else {
-                    return false;
-                };
-                if let Some(server) = sess.server.as_mut() {
-                    if let Ok(Some(_)) = server.try_wait() {
-                        return false;
-                    }
-                    if sess.server_ready {
-                        return true;
-                    }
-                } else {
-                    return false;
+                let sess = guard.as_mut().ok_or("Session stopped")?;
+                let server = sess.server.as_mut().ok_or("Server stopped")?;
+                if let Some(status) = server.try_wait().map_err(|e| e.to_string())? {
+                    return Err(format!("Remote session ended before startup ({status})"));
+                }
+                if sess.server_ready {
+                    return Ok(());
                 }
             }
 
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
-                return false;
+                return Err(format!(
+                    "Server startup timed out after {} seconds",
+                    timeout.as_secs()
+                ));
             }
             tokio::select! {
                 () = self.ready_notify.notified() => {}
@@ -1005,6 +1033,48 @@ impl SessionManager {
     }
 }
 
+fn remote_startup_error(reason: &str, details: &[String]) -> String {
+    if reason == "Session stopped" {
+        return "Remote session stopped.".into();
+    }
+    let detail = details.join(" · ");
+    let hint = if detail.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
+        " Stop and confirm the key change with the administrator before reconnecting."
+    } else if detail.contains("Host key verification failed") {
+        " Run the First SSH connection command below. Verify the fingerprint with the administrator before accepting it, then retry."
+    } else if detail.contains("Permission denied (") {
+        " Check that the selected SSH account can log in with a key without prompting."
+    } else if detail.is_empty() {
+        " See the Server tab for the last startup step."
+    } else {
+        ""
+    };
+    if detail.is_empty() {
+        format!("{reason}.{hint}")
+    } else {
+        format!("{reason}. {detail}{hint}")
+    }
+}
+
+fn record_startup_line(summary: &mut String, line: &str) {
+    // OpenSSH follows its specific warning with a generic final line.
+    let line = line.trim();
+    if line.is_empty()
+        || line.starts_with("----")
+        || summary.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")
+    {
+        return;
+    }
+    let text: String = line.chars().filter(|c| !c.is_control()).take(300).collect();
+    if (text == "Host key verification failed." || text.contains("exited with code"))
+        && !summary.is_empty()
+    {
+        *summary = format!("{summary} {text}").chars().take(610).collect();
+    } else {
+        *summary = text;
+    }
+}
+
 fn spawn_server_log_reader<R>(
     stream: R,
     stream_name: &'static str,
@@ -1012,13 +1082,23 @@ fn spawn_server_log_reader<R>(
     inner_ref: Arc<Mutex<Option<ActiveSession>>>,
     notify_ref: Arc<Notify>,
     on_log: Arc<dyn Fn(LogEvent) + Send + Sync>,
-) where
+) -> tokio::task::JoinHandle<String>
+where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
-        let mut lines = BufReader::new(stream).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
+        let mut lines = BufReader::new(stream).split(b'\n');
+        let mut summary = String::new();
+        let mut ready = false;
+        while let Ok(Some(bytes)) = lines.next_segment().await {
+            let line = String::from_utf8_lossy(&bytes)
+                .trim_end_matches('\r')
+                .to_owned();
+            if !ready {
+                record_startup_line(&mut summary, &line);
+            }
             if line.contains("Server Initialization Complete") {
+                ready = true;
                 let mut guard = inner_ref.lock().await;
                 if let Some(s) = guard.as_mut()
                     && s.server.as_ref().and_then(Child::id) == server_id
@@ -1033,7 +1113,8 @@ fn spawn_server_log_reader<R>(
                 line,
             });
         }
-    });
+        summary
+    })
 }
 
 fn spawn_client(
@@ -1249,6 +1330,60 @@ mod tests {
                 "unexpected error: {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn changed_host_key_never_shows_first_connection_advice() {
+        let mut summary = String::new();
+        for line in [
+            "@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @",
+            "Host key for ubuntu has changed and you have requested strict checking.",
+            "Host key verification failed.",
+        ] {
+            record_startup_line(&mut summary, line);
+        }
+        let message = remote_startup_error("SSH stopped", &[summary]);
+        assert!(message.contains("confirm the key change"));
+        assert!(!message.contains("First SSH connection"));
+    }
+
+    #[tokio::test]
+    async fn remote_failure_preserves_ssh_diagnostic() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("main")).unwrap();
+        let mut req = sample_req();
+        req.assets_dir = dir.path().to_owned();
+        req.sandbox_dir = dir.path().join("sandbox");
+        req.mode = LaunchMode::RemoteServerAndClient;
+        req.remote = Some(crate::remote::RemoteServer {
+            settings: crate::remote::RemoteSettings::default(),
+            repository: "MOHCentral/openmohaa".into(),
+            sha: "1".repeat(40),
+        });
+        let mut ssh = Command::new(if cfg!(windows) { "cmd.exe" } else { "sh" });
+        if cfg!(windows) {
+            ssh.args([
+                "/d",
+                "/c",
+                "set /p data= & echo No ED25519 host key is known for ubuntu and you have requested strict checking. 1>&2 & echo Host key verification failed. 1>&2 & exit /b 255",
+            ]);
+        } else {
+            ssh.args([
+                "-c",
+                "read -r data; echo 'No ED25519 host key is known for ubuntu and you have requested strict checking.' >&2; echo 'Host key verification failed.' >&2; exit 255",
+            ]);
+        }
+        let manager = SessionManager::new();
+        let err = manager
+            .start_with_command(req, |_| {}, Some(ssh))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("No ED25519 host key is known")
+                && err.to_string().contains("Host key verification failed."),
+            "{err}"
+        );
+        assert!(!manager.status().await.active);
     }
 
     #[test]
