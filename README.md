@@ -2,6 +2,19 @@
 
 Desktop PR playtesting workbench for [MOHCentral/openmohaa](https://github.com/MOHCentral/openmohaa). Built with Tauri v2, Rust (`crates/pg-core`), and React + TypeScript for Windows, Linux, and macOS.
 
+## Installing on Linux (x86-64)
+
+Download the package for your distribution from the [latest release](https://github.com/MOHCentral/Proving-Ground/releases/latest). Open the `.deb` on Debian or Ubuntu, or the `.rpm` on Fedora, with your software installer.
+
+For the portable AppImage, run these commands from the download directory with just one Proving Ground AppImage present.
+
+```bash
+chmod +x Proving.Ground_*.AppImage
+./Proving.Ground_*.AppImage
+```
+
+If FUSE is unavailable, run `./Proving.Ground_*.AppImage --appimage-extract-and-run` instead.
+
 ## What it does
 
 - Browse open, closed, or all pull requests from `MOHCentral/openmohaa` (or any configured owner/repo).

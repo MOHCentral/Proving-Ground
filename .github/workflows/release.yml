@@ -53,6 +53,7 @@ jobs:
           ### Downloads
           - **Windows (x64):** NSIS installer (`*-setup.exe`) and MSI installer (`*.msi`).
           - **macOS (Universal, Apple Silicon and Intel):** disk image (`*.dmg`).
+          - **Linux (x86-64):** Debian/Ubuntu (`.deb`), Fedora (`.rpm`), or portable AppImage. For the AppImage, make the file executable before launching it.
 
           ### macOS Gatekeeper note
           The macOS build is ad-hoc signed and not notarized with an Apple Developer ID. On first launch, open **System Settings > Privacy & Security** and choose **Open Anyway**.
@@ -213,9 +214,15 @@ jobs:
           fi
           gh release upload "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
 
+  build-linux:
+    needs: create-release
+    uses: ./.github/workflows/linux.yml
+    with:
+      tag: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
   publish-release:
     name: Publish release
-    needs: [build-windows, build-macos]
+    needs: [build-windows, build-macos, build-linux]
     runs-on: ubuntu-latest
     steps:
       - name: Mark draft release as published
